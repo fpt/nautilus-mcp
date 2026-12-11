@@ -1,4 +1,4 @@
-//! adb-backed control of a single Android device.
+//! adb-backed control of an Android device; [`super::DeviceSet`] holds several.
 //!
 //! This is the transport half of the Android GUI-automation primitives: it
 //! knows how to run `adb`, where the screen currently is, and how to turn a
@@ -69,6 +69,9 @@ pub struct DeviceInfo {
 pub struct Device {
     adb: String,
     serial: Option<String>,
+    /// `model:` from `adb devices -l`, e.g. `Xperia_SP`. Lets a caller name a
+    /// device by what it is rather than by its serial.
+    model: Option<String>,
     timeout: Duration,
     geometry: Mutex<Option<(Geometry, Instant)>>,
 }
@@ -81,60 +84,119 @@ impl Device {
         Self {
             adb: std::env::var("ADB").unwrap_or_else(|_| "adb".to_string()),
             serial,
+            model: None,
             timeout: DEFAULT_TIMEOUT,
             geometry: Mutex::new(None),
         }
     }
 
-    /// Pick a device, failing with an explanation rather than a silent
-    /// mis-target.
+    /// The same handle, labelled with the model adb reported for it.
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// Every device `spec` names, failing with an explanation rather than
+    /// binding to nothing.
     ///
-    /// `spec` is a serial, or `"auto"`/`"1"`/`""` to take the only attached
-    /// device. Attaching two devices with `auto` is an error: guessing which
-    /// phone to drive is not a decision this layer should make.
-    pub fn resolve(spec: &str) -> Result<Self, NautilusError> {
+    /// `spec` is `"auto"` (also `"all"`, `"1"` or empty) for every attached
+    /// device that is ready, or one serial, or several separated by commas.
+    /// Devices that are attached but not usable — the "Allow USB debugging?"
+    /// prompt not yet accepted — are returned separately, so the caller can say
+    /// why one is missing instead of silently driving the others.
+    pub fn resolve_all(spec: &str) -> Result<(Vec<Self>, Vec<DeviceInfo>), NautilusError> {
         let spec = spec.trim();
-        let auto = spec.is_empty() || spec.eq_ignore_ascii_case("auto") || spec == "1";
-        if !auto {
-            return Ok(Self::new(Some(spec.to_string())));
-        }
-
         let probe = Self::new(None);
-        let listed = probe.list_devices()?;
-        let ready: Vec<&DeviceInfo> = listed.iter().filter(|d| d.state == "device").collect();
 
-        match ready.as_slice() {
-            [] if listed.is_empty() => Err(NautilusError::ConfigError(
-                "no Android device attached (`adb devices` is empty). Connect one over USB and \
-                 enable USB debugging."
-                    .to_string(),
-            )),
-            // Attached but not usable: almost always the on-device
-            // "Allow USB debugging?" prompt, which is worth naming outright.
-            [] => Err(NautilusError::ConfigError(format!(
-                "no usable Android device; adb reports: {}. An `unauthorized` device needs the \
-                 on-screen 'Allow USB debugging' prompt accepted.",
-                listed
-                    .iter()
-                    .map(|d| format!("{} ({})", d.serial, d.state))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
-            [only] => Ok(Self::new(Some(only.serial.clone()))),
-            many => Err(NautilusError::ConfigError(format!(
-                "{} devices attached; set VOICE_AGENT_ANDROID to one serial: {}",
-                many.len(),
-                many.iter()
-                    .map(|d| d.serial.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
+        if !is_auto(spec) {
+            let wanted: Vec<&str> = spec
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let listed = probe.list_devices().unwrap_or_default();
+            let (ready, unusable) = split_requested(&wanted, &listed);
+            if ready.is_empty() && !unusable.is_empty() {
+                return Err(NautilusError::ConfigError(format!(
+                    "no usable Android device among those named; adb reports: {}. An \
+                     `unauthorized` device needs the on-screen 'Allow USB debugging' prompt \
+                     accepted.",
+                    describe_infos(&unusable)
+                )));
+            }
+            let devices = ready
+                .into_iter()
+                .map(|(serial, model)| Self::new(Some(serial)).with_model(model))
+                .collect();
+            return Ok((devices, unusable));
         }
+
+        let listed = probe.list_devices()?;
+        let (ready, unusable): (Vec<DeviceInfo>, Vec<DeviceInfo>) =
+            listed.into_iter().partition(|d| d.state == "device");
+
+        if ready.is_empty() {
+            return Err(if unusable.is_empty() {
+                NautilusError::ConfigError(
+                    "no Android device attached (`adb devices` is empty). Connect one over USB \
+                     and enable USB debugging."
+                        .to_string(),
+                )
+            } else {
+                // Attached but not usable: almost always the on-device
+                // "Allow USB debugging?" prompt, which is worth naming outright.
+                NautilusError::ConfigError(format!(
+                    "no usable Android device; adb reports: {}. An `unauthorized` device needs \
+                     the on-screen 'Allow USB debugging' prompt accepted.",
+                    describe_infos(&unusable)
+                ))
+            });
+        }
+        let devices = ready
+            .into_iter()
+            .map(|d| Self::new(Some(d.serial)).with_model(d.model))
+            .collect();
+        Ok((devices, unusable))
+    }
+
+    /// Exactly one device: `spec` as for [`Device::resolve_all`], but more than
+    /// one match is an error rather than a choice — for callers that drive a
+    /// single device and must not guess which.
+    pub fn resolve(spec: &str) -> Result<Self, NautilusError> {
+        let (mut devices, _) = Self::resolve_all(spec)?;
+        if devices.len() > 1 {
+            return Err(NautilusError::ConfigError(format!(
+                "{} devices attached; name one serial: {}",
+                devices.len(),
+                devices
+                    .iter()
+                    .map(Device::label)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        devices
+            .pop()
+            .ok_or_else(|| NautilusError::ConfigError("no Android device named".to_string()))
     }
 
     /// The serial this handle is pinned to, if any.
     pub fn serial(&self) -> Option<&str> {
         self.serial.as_deref()
+    }
+
+    /// The model adb reported, if any.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// `YT910S8MLR (Xperia_SP)`, or just the serial when the model is unknown.
+    pub fn label(&self) -> String {
+        let serial = self.serial().unwrap_or("(default)");
+        match self.model() {
+            Some(m) => format!("{serial} ({m})"),
+            None => serial.to_string(),
+        }
     }
 
     fn base_args(&self) -> Vec<String> {
@@ -395,6 +457,50 @@ impl Device {
 // Kept free of any process work so they can be tested against real captured
 // device output with no device attached.
 // ============================================================================
+
+/// `auto`, `all`, `1` or nothing: every ready device rather than a named one.
+pub(crate) fn is_auto(spec: &str) -> bool {
+    let spec = spec.trim();
+    spec.is_empty()
+        || spec.eq_ignore_ascii_case("auto")
+        || spec.eq_ignore_ascii_case("all")
+        || spec == "1"
+}
+
+/// Split explicitly requested serials into those to bind (with the model adb
+/// reported) and those adb lists as attached but not ready.
+///
+/// A serial adb does not list at all is still bound, as given: the listing may
+/// have failed, and adb reports a truly missing device on first use. One it
+/// lists as `unauthorized` or `offline` is not — binding it would only turn
+/// that state into a raw adb error on every call, where the status can name it.
+pub(crate) fn split_requested(
+    wanted: &[&str],
+    listed: &[DeviceInfo],
+) -> (Vec<(String, Option<String>)>, Vec<DeviceInfo>) {
+    let mut ready: Vec<(String, Option<String>)> = Vec::new();
+    let mut unusable: Vec<DeviceInfo> = Vec::new();
+    for &serial in wanted {
+        if ready.iter().any(|(s, _)| s == serial) || unusable.iter().any(|d| d.serial == serial) {
+            continue;
+        }
+        match listed.iter().find(|d| d.serial == serial) {
+            Some(d) if d.state != "device" => unusable.push(d.clone()),
+            Some(d) => ready.push((serial.to_string(), d.model.clone())),
+            None => ready.push((serial.to_string(), None)),
+        }
+    }
+    (ready, unusable)
+}
+
+/// `ABC (unauthorized), DEF (offline)`.
+pub(crate) fn describe_infos(infos: &[DeviceInfo]) -> String {
+    infos
+        .iter()
+        .map(|d| format!("{} ({})", d.serial, d.state))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Map `0.0..=1.0` onto `0..extent-1`.
 pub(crate) fn denormalize(n: f64, extent: u32) -> Result<i64, NautilusError> {

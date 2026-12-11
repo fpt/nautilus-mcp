@@ -356,6 +356,15 @@ public final class ImageDiffTool: MCPTool {
         guard a.id != b.id else {
             throw ToolFailure("frame_a and frame_b are the same frame (\(a.id))")
         }
+        // Two devices' screens differ whether or not anything happened, and
+        // can match by coincidence when nothing did: either answer is noise
+        // presented as a verdict on an action.
+        if let deviceA = a.device, let deviceB = b.device, deviceA != deviceB {
+            throw ToolFailure(
+                "frame_a \(a.id) is from \(deviceA) and frame_b \(b.id) is from \(deviceB); "
+                    + "a diff across two devices says nothing about whether an action landed. "
+                    + "Compare two frames from the same device.")
+        }
         let threshold = arguments["threshold"]?.doubleValue ?? 0.06
 
         let cols = Self.gridColumns

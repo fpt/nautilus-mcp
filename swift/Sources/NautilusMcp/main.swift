@@ -58,7 +58,10 @@ var usage: String { """
     Speaks MCP over stdio; point an MCP client at this binary.
 
     Options:
-      --android <serial|auto|off>  Which Android device to bind (default: auto).
+      --android <serials|auto|off> Which Android devices to bind (default: auto,
+                                   every attached device). One serial, or several
+                                   separated by commas; with more than one bound,
+                                   the android_ tools take a `device` argument.
                                    "off" leaves the android_ tools out entirely.
       --config <path>              Configuration file (TOML). Default:
                                    $NAUTILUS_CONFIG, else
@@ -184,7 +187,7 @@ func runMain() async {
     if let androidSpec, androidSpec != "off" {
         let requested = androidSpec == "auto" ? nil : androidSpec
         do {
-            let androidTools = try makeAndroidTools(serial: requested, store: frames)
+            let (androidTools, summary) = try makeAndroidTools(serial: requested, store: frames)
             tools.append(contentsOf: androidTools)
             // Perception that captures for you, so "what is on screen" can never
             // be answered from a frame taken before the last action.
@@ -193,9 +196,9 @@ func runMain() async {
                 tools.append(
                     AndroidLookForTool(observe: observe, frames: frames, prototypes: prototypes))
             }
-            note("bound Android device, \(androidTools.count) tool(s)")
+            note("bound \(summary); \(androidTools.count) tool(s)")
         } catch {
-            note("no Android tools: \(error.localizedDescription)")
+            note("no Android tools: \(MCPServer.explain(error))")
         }
     }
 

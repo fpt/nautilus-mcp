@@ -1,4 +1,5 @@
 import Foundation
+import NautilusBridge
 
 /// Model Context Protocol server over line-delimited JSON-RPC 2.0.
 ///
@@ -196,6 +197,14 @@ public final class MCPServer {
     /// conforming to `LocalizedError` has said what it wants said.
     nonisolated public static func explain(_ error: Error) -> String {
         if let failure = error as? ToolFailure { return failure.message }
+        // The generated bindings describe these as
+        // `NautilusBridge.NautilusError.ConfigError(message: "…")`; the model
+        // only needs what Rust said.
+        if let rust = error as? NautilusError {
+            switch rust {
+            case .ConfigError(let message), .InternalError(let message): return message
+            }
+        }
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
             return description
         }

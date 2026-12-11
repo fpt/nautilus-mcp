@@ -5,9 +5,13 @@
 //!   in the frame it was cut from, so anything found inside it projects back.
 //! - **Observations have a lifetime.** Every device action bumps the epoch, and
 //!   reading a frame captured before it is refused with a machine-readable
-//!   `stale_frame` explanation.
+//!   `stale_frame` explanation. An action on one device leaves another
+//!   device's frames alone: tapping the handheld does not change what the
+//!   phone beside it shows. An action bound to no device (a wait, a refresh)
+//!   ages every frame.
 //! - **An omitted `frame_id` means the latest capture**, never the last crop.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use nautilus_core::RawImage;
@@ -120,7 +124,7 @@ impl NormRect {
 pub struct Frame {
     pub id: String,
     pub image: Rc<RawImage>,
-    /// Where the image came from, e.g. `android`.
+    /// Where the image came from: `android:<serial>`, or `android`.
     pub source: String,
     /// The interaction epoch at capture time.
     pub observed_epoch: u64,
@@ -172,12 +176,17 @@ pub fn crop(image: &RawImage, x0: u32, y0: u32, w: u32, h: u32) -> RawImage {
     }
 }
 
-/// The last few frames, plus the epoch that decides whether one is still true.
+/// The last few frames, plus the epochs that decide whether one is still true.
 pub struct FrameStore {
     frames: Vec<Rc<Frame>>,
     next_number: u64,
     capacity: usize,
+    /// Bumped by every action, so frames are ordered against all of them.
     epoch: u64,
+    /// The epoch of the last action that changed every source.
+    everything_changed_at: u64,
+    /// The epoch of the last action on each source.
+    source_changed_at: HashMap<String, u64>,
 }
 
 impl Default for FrameStore {
@@ -193,12 +202,29 @@ impl FrameStore {
             next_number: 1,
             capacity: capacity.max(1),
             epoch: 0,
+            everything_changed_at: 0,
+            source_changed_at: HashMap::new(),
         }
     }
 
-    /// The world may have moved on — called for every device action, `wait` included.
+    /// The whole world may have moved on — a wait, a refresh, an action whose
+    /// device is not known. Every frame captured before now is stale.
     pub fn world_changed(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch += 1;
+        self.everything_changed_at = self.epoch;
+    }
+
+    /// One source was acted on: its frames are stale, other sources' are not.
+    pub fn source_changed(&mut self, source: &str) {
+        self.epoch += 1;
+        self.source_changed_at
+            .insert(source.to_string(), self.epoch);
+    }
+
+    /// The epoch a frame from `source` must have been captured at or after.
+    fn fresh_since(&self, source: &str) -> u64 {
+        self.everything_changed_at
+            .max(self.source_changed_at.get(source).copied().unwrap_or(0))
     }
 
     pub fn register(&mut self, image: RawImage, source: &str) -> Rc<Frame> {
@@ -253,22 +279,27 @@ impl FrameStore {
                 self.capacity
             )));
         };
-        if !allow_stale && frame.observed_epoch < self.epoch {
+        if !allow_stale && frame.observed_epoch < self.fresh_since(&frame.source) {
             return Err(ToolFailure::new(self.stale_message(&frame)));
         }
         Ok(frame)
     }
 
     fn stale_message(&self, frame: &Frame) -> String {
+        let again = match frame.source.strip_prefix("android:") {
+            Some(serial) => format!("android_observe with device {serial:?}"),
+            None => "android_observe".to_string(),
+        };
         json!({
             "error": "stale_frame",
             "frame_id": frame.id,
+            "source": frame.source,
             "captured_epoch": frame.observed_epoch,
             "current_epoch": self.epoch,
             "actions_since": self.epoch - frame.observed_epoch,
-            "recovery": "The screen has been acted on since this frame was captured, so anything \
-                         read from it describes a world that no longer exists. Capture again with \
-                         android_observe.",
+            "recovery": format!("The screen has been acted on since this frame was captured, so \
+                         anything read from it describes a world that no longer exists. Capture \
+                         again with {again}."),
         })
         .to_string()
     }
@@ -337,6 +368,41 @@ mod tests {
         assert_eq!(v["error"], "stale_frame");
         assert_eq!(v["actions_since"], 1);
         assert!(store.require(Some(&f.id), true).is_ok());
+    }
+
+    #[test]
+    fn an_action_on_one_device_leaves_another_devices_frames_fresh() {
+        let mut store = FrameStore::default();
+        let phone = store.register(solid(4, 4, [0, 0, 0, 255]), "android:PHONE");
+        let handheld = store.register(solid(4, 4, [0, 0, 0, 255]), "android:HANDHELD");
+
+        store.source_changed("android:HANDHELD");
+        assert!(store.require(Some(&phone.id), false).is_ok());
+        let err = store.require(Some(&handheld.id), false).err().unwrap();
+        let v: Value = serde_json::from_str(&err.message).unwrap();
+        assert_eq!(v["error"], "stale_frame");
+        assert!(v["recovery"].as_str().unwrap().contains("\"HANDHELD\""));
+
+        // A frame captured after the action is fresh again.
+        let again = store.register(solid(4, 4, [0, 0, 0, 255]), "android:HANDHELD");
+        assert!(store.require(Some(&again.id), false).is_ok());
+
+        // A wait, or a refresh, ages everything.
+        store.world_changed();
+        assert!(store.require(Some(&phone.id), false).is_err());
+        assert!(store.require(Some(&again.id), false).is_err());
+    }
+
+    #[test]
+    fn a_crop_goes_stale_with_its_own_device() {
+        let mut store = FrameStore::default();
+        let root = store.register(solid(10, 10, [0, 0, 0, 255]), "android:PHONE");
+        let r = NormRect::new(0.0, 0.0, 0.5, 0.5);
+        let crop = store.register_crop(&root, r, root.pixels(&r).unwrap());
+        store.source_changed("android:OTHER");
+        assert!(store.require(Some(&crop.id), false).is_ok());
+        store.source_changed("android:PHONE");
+        assert!(store.require(Some(&crop.id), false).is_err());
     }
 
     #[test]

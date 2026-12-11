@@ -17,11 +17,12 @@
 //! cargo run --example android_probe -- tools        # what the model would see
 //! ```
 //!
-//! The device comes from `VOICE_AGENT_ANDROID` (a serial, or `auto`).
+//! The device comes from `VOICE_AGENT_ANDROID` (a serial, or `auto` when only
+//! one is attached): the probe drives exactly one.
 
 use std::sync::Arc;
 
-use nautilus_core::android::{android_tools, Device};
+use nautilus_core::android::{android_tools, Device, DeviceSet};
 use nautilus_core::tool::ToolHandler;
 use serde_json::json;
 
@@ -34,7 +35,7 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }));
-    let tools = android_tools(device);
+    let tools = android_tools(Arc::new(DeviceSet::single(device)));
     let find = |name: &str| -> &dyn ToolHandler {
         tools
             .iter()

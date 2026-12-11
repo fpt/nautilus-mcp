@@ -19,7 +19,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::device::{png_dimensions, Device};
+use super::device::png_dimensions;
+use super::device::Device;
+use super::set::DeviceSet;
 use crate::image::ImageContent;
 use crate::tool::{ToolHandler, ToolResult};
 use crate::NautilusError;
@@ -68,18 +70,93 @@ fn point_schema(extra: Value) -> Value {
     json!({ "type": "object", "properties": props, "required": ["x", "y"] })
 }
 
+/// Prefix an action's report with the device it went to, when there is more
+/// than one it could have gone to.
+fn tagged(devices: &DeviceSet, device: &Device, text: String) -> String {
+    if devices.is_multi() {
+        format!("[{}] {text}", device.label())
+    } else {
+        text
+    }
+}
+
+// ============================================================================
+// android_devices
+// ============================================================================
+
+/// Which devices are bound, and what each is showing.
+pub struct DevicesTool {
+    devices: Arc<DeviceSet>,
+}
+
+impl DevicesTool {
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
+    }
+}
+
+impl ToolHandler for DevicesTool {
+    fn name(&self) -> &str {
+        "android_devices"
+    }
+
+    fn description(&self) -> &str {
+        "List the Android devices these tools can drive: serial, model, screen size, rotation and \
+         focused app for each. When more than one is bound, every other android_ tool needs a \
+         `device` argument naming one of them (a serial, a model, or any unique part of either)."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({ "type": "object", "properties": {}, "required": [] })
+    }
+
+    fn call(&self, _args: Value) -> Result<ToolResult, NautilusError> {
+        let mut lines = Vec::new();
+        for device in self.devices.devices() {
+            device.invalidate_geometry();
+            // One unreachable device must not hide the others.
+            let state = match device.geometry() {
+                Ok(g) => format!(
+                    "screen={}x{} rotation={} focused={}",
+                    g.width,
+                    g.height,
+                    g.rotation,
+                    device.focused_app().unwrap_or_else(|| "unknown".into())
+                ),
+                Err(e) => format!("unreachable: {e}"),
+            };
+            lines.push(format!(
+                "serial={} model={} {state}",
+                device.serial().unwrap_or("(default)"),
+                device.model().unwrap_or("unknown")
+            ));
+        }
+        for skipped in self.devices.skipped() {
+            lines.push(format!(
+                "serial={} not bound: {} (accept the 'Allow USB debugging' prompt, then call \
+                 nautilus_refresh)",
+                skipped.serial, skipped.state
+            ));
+        }
+        if self.devices.is_multi() {
+            lines.push("Pass `device` to every other android_ tool.".to_string());
+        }
+        Ok(ToolResult::text(lines.join("\n")))
+    }
+}
+
 // ============================================================================
 // android_observe
 // ============================================================================
 
 /// Screenshot + the context needed to act on it.
 pub struct ObserveTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl ObserveTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -96,20 +173,25 @@ impl ToolHandler for ObserveTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({ "type": "object", "properties": {}, "required": [] })
+        self.devices
+            .with_device_arg(json!({ "type": "object", "properties": {}, "required": [] }))
     }
 
-    fn call(&self, _args: Value) -> Result<ToolResult, NautilusError> {
+    fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         // Rotation may have changed since the last action; never answer from cache here.
-        self.device.invalidate_geometry();
-        let geometry = self.device.geometry()?;
-        let png = self.device.screenshot()?;
-        let focused = self.device.focused_app();
+        device.invalidate_geometry();
+        let geometry = device.geometry()?;
+        let png = device.screenshot()?;
+        let focused = device.focused_app();
 
         let mut text = format!(
             "Screen {}x{} (rotation {}).",
             geometry.width, geometry.height, geometry.rotation
         );
+        if self.devices.is_multi() {
+            text = format!("Device {}. {text}", device.label());
+        }
         if let Some(app) = &focused {
             text.push_str(&format!(" Focused app: {app}."));
         }
@@ -144,12 +226,12 @@ impl ToolHandler for ObserveTool {
 
 /// The cheap half of `android_observe`: state without the picture.
 pub struct InfoTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl InfoTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -165,19 +247,19 @@ impl ToolHandler for InfoTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({ "type": "object", "properties": {}, "required": [] })
+        self.devices
+            .with_device_arg(json!({ "type": "object", "properties": {}, "required": [] }))
     }
 
-    fn call(&self, _args: Value) -> Result<ToolResult, NautilusError> {
-        self.device.invalidate_geometry();
-        let g = self.device.geometry()?;
-        let focused = self
-            .device
-            .focused_app()
-            .unwrap_or_else(|| "unknown".into());
+    fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
+        device.invalidate_geometry();
+        let g = device.geometry()?;
+        let focused = device.focused_app().unwrap_or_else(|| "unknown".into());
         Ok(ToolResult::text(format!(
-            "serial={} screen={}x{} rotation={} focused={}",
-            self.device.serial().unwrap_or("(default)"),
+            "serial={} model={} screen={}x{} rotation={} focused={}",
+            device.serial().unwrap_or("(default)"),
+            device.model().unwrap_or("unknown"),
             g.width,
             g.height,
             g.rotation,
@@ -191,12 +273,12 @@ impl ToolHandler for InfoTool {
 // ============================================================================
 
 pub struct TapTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl TapTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -213,14 +295,17 @@ impl ToolHandler for TapTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        point_schema(json!({}))
+        self.devices.with_device_arg(point_schema(json!({})))
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         let (x, y) = (arg_f64(&args, "x")?, arg_f64(&args, "y")?);
-        let (px, py) = self.device.tap(x, y)?;
-        Ok(ToolResult::text(format!(
-            "Tapped ({x:.3}, {y:.3}) = pixel ({px}, {py}). Observe to confirm the effect."
+        let (px, py) = device.tap(x, y)?;
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!("Tapped ({x:.3}, {y:.3}) = pixel ({px}, {py}). Observe to confirm the effect."),
         )))
     }
 }
@@ -230,12 +315,12 @@ impl ToolHandler for TapTool {
 // ============================================================================
 
 pub struct SwipeTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl SwipeTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -250,6 +335,7 @@ impl ToolHandler for SwipeTool {
     }
 
     fn parameters_schema(&self) -> Value {
+        self.devices.with_device_arg(
         json!({
             "type": "object",
             "properties": {
@@ -261,21 +347,27 @@ impl ToolHandler for SwipeTool {
                     "description": "Gesture duration in milliseconds (default 300)." }
             },
             "required": ["x1", "y1", "x2", "y2"]
-        })
+        }),
+        )
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         let ms = arg_u32(&args, "duration_ms", DEFAULT_SWIPE_MS).max(1);
-        let (a, b) = self.device.swipe(
+        let (a, b) = device.swipe(
             arg_f64(&args, "x1")?,
             arg_f64(&args, "y1")?,
             arg_f64(&args, "x2")?,
             arg_f64(&args, "y2")?,
             ms,
         )?;
-        Ok(ToolResult::text(format!(
-            "Swiped pixel ({}, {}) -> ({}, {}) over {ms}ms. Observe to confirm.",
-            a.0, a.1, b.0, b.1
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!(
+                "Swiped pixel ({}, {}) -> ({}, {}) over {ms}ms. Observe to confirm.",
+                a.0, a.1, b.0, b.1
+            ),
         )))
     }
 }
@@ -285,12 +377,12 @@ impl ToolHandler for SwipeTool {
 // ============================================================================
 
 pub struct LongPressTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl LongPressTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -306,19 +398,20 @@ impl ToolHandler for LongPressTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        point_schema(json!({
+        self.devices.with_device_arg(point_schema(json!({
             "duration_ms": { "type": "integer", "minimum": 1,
                 "description": "Hold time in milliseconds (default 600)." }
-        }))
+        })))
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         let ms = arg_u32(&args, "duration_ms", DEFAULT_LONG_PRESS_MS).max(1);
-        let (px, py) = self
-            .device
-            .long_press(arg_f64(&args, "x")?, arg_f64(&args, "y")?, ms)?;
-        Ok(ToolResult::text(format!(
-            "Held pixel ({px}, {py}) for {ms}ms. Observe to confirm."
+        let (px, py) = device.long_press(arg_f64(&args, "x")?, arg_f64(&args, "y")?, ms)?;
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!("Held pixel ({px}, {py}) for {ms}ms. Observe to confirm."),
         )))
     }
 }
@@ -328,12 +421,12 @@ impl ToolHandler for LongPressTool {
 // ============================================================================
 
 pub struct KeyTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl KeyTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -349,20 +442,23 @@ impl ToolHandler for KeyTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
+        self.devices.with_device_arg(json!({
             "type": "object",
             "properties": {
                 "key": { "type": "string",
                     "description": "Key name, with or without the KEYCODE_ prefix, e.g. \"BACK\"." }
             },
             "required": ["key"]
-        })
+        }))
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
-        let code = self.device.key(arg_str(&args, "key")?)?;
-        Ok(ToolResult::text(format!(
-            "Sent {code}. Observe to confirm."
+        let device = self.devices.pick(&args)?;
+        let code = device.key(arg_str(&args, "key")?)?;
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!("Sent {code}. Observe to confirm."),
         )))
     }
 }
@@ -372,12 +468,12 @@ impl ToolHandler for KeyTool {
 // ============================================================================
 
 pub struct TextTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl TextTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -393,19 +489,24 @@ impl ToolHandler for TextTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
+        self.devices.with_device_arg(json!({
             "type": "object",
             "properties": { "text": { "type": "string", "description": "ASCII text to type." } },
             "required": ["text"]
-        })
+        }))
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         let text = arg_str(&args, "text")?;
-        self.device.text(text)?;
-        Ok(ToolResult::text(format!(
-            "Typed {} character(s). Observe to confirm it landed in the right field.",
-            text.chars().count()
+        device.text(text)?;
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!(
+                "Typed {} character(s). Observe to confirm it landed in the right field.",
+                text.chars().count()
+            ),
         )))
     }
 }
@@ -457,12 +558,12 @@ impl ToolHandler for WaitTool {
 // ============================================================================
 
 pub struct LaunchAppTool {
-    device: Arc<Device>,
+    devices: Arc<DeviceSet>,
 }
 
 impl LaunchAppTool {
-    pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+    pub fn new(devices: Arc<DeviceSet>) -> Self {
+        Self { devices }
     }
 }
 
@@ -478,21 +579,26 @@ impl ToolHandler for LaunchAppTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
+        self.devices.with_device_arg(json!({
             "type": "object",
             "properties": {
                 "package": { "type": "string", "description": "Android package name." }
             },
             "required": ["package"]
-        })
+        }))
     }
 
     fn call(&self, args: Value) -> Result<ToolResult, NautilusError> {
+        let device = self.devices.pick(&args)?;
         let package = arg_str(&args, "package")?;
-        let component = self.device.launch_app(package)?;
-        Ok(ToolResult::text(format!(
-            "Started {component}. A game can take tens of seconds to reach a playable screen: \
+        let component = device.launch_app(package)?;
+        Ok(ToolResult::text(tagged(
+            &self.devices,
+            device,
+            format!(
+                "Started {component}. A game can take tens of seconds to reach a playable screen: \
              wait, then observe."
+            ),
         )))
     }
 }
@@ -501,17 +607,18 @@ impl ToolHandler for LaunchAppTool {
 // Registration
 // ============================================================================
 
-/// Every Android primitive, sharing one device handle.
-pub fn android_tools(device: Arc<Device>) -> Vec<Box<dyn ToolHandler>> {
+/// Every Android primitive, sharing one set of devices.
+pub fn android_tools(devices: Arc<DeviceSet>) -> Vec<Box<dyn ToolHandler>> {
     vec![
-        Box::new(ObserveTool::new(device.clone())),
-        Box::new(InfoTool::new(device.clone())),
-        Box::new(TapTool::new(device.clone())),
-        Box::new(SwipeTool::new(device.clone())),
-        Box::new(LongPressTool::new(device.clone())),
-        Box::new(KeyTool::new(device.clone())),
-        Box::new(TextTool::new(device.clone())),
+        Box::new(DevicesTool::new(devices.clone())),
+        Box::new(ObserveTool::new(devices.clone())),
+        Box::new(InfoTool::new(devices.clone())),
+        Box::new(TapTool::new(devices.clone())),
+        Box::new(SwipeTool::new(devices.clone())),
+        Box::new(LongPressTool::new(devices.clone())),
+        Box::new(KeyTool::new(devices.clone())),
+        Box::new(TextTool::new(devices.clone())),
         Box::new(WaitTool),
-        Box::new(LaunchAppTool::new(device)),
+        Box::new(LaunchAppTool::new(devices)),
     ]
 }

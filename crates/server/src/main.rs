@@ -53,7 +53,10 @@ Usage:
   nautilus-mcp help [<command>]
 
 Serve options:
-  --android <serial|auto|off>  Which Android device to bind (default: auto).
+  --android <serials|auto|off> Which Android devices to bind (default: auto,
+                               every attached device). One serial, or several
+                               separated by commas. With more than one bound,
+                               the android_ tools take a `device` argument.
   --config <path>              Configuration file (TOML). Default:
                                $NAUTILUS_CONFIG, else
                                ~/.config/nautilus/config.toml if it exists.
@@ -390,10 +393,11 @@ fn local_tools(android: Option<&str>, frames: &Frames) -> (Vec<Box<dyn Tool>>, V
     match android {
         None | Some("off") => note("Android tools disabled (--android off)".into()),
         Some(spec) => {
-            let serial = (spec != "auto").then(|| spec.to_string());
-            match tools::android_tools(serial, frames) {
-                Ok(list) => {
-                    note(format!("bound Android device, {} tool(s)", list.len()));
+            // `auto` (every attached device), one serial, or several
+            // separated by commas: nautilus_core reads the spec as given.
+            match tools::android_tools(Some(spec.to_string()), frames) {
+                Ok((list, summary)) => {
+                    note(format!("bound {summary}; {} tool(s)", list.len()));
                     tools.extend(list);
                 }
                 Err(why) => note(format!("no Android tools: {why}")),

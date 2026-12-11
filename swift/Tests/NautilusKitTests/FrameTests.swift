@@ -311,4 +311,42 @@ final class FrameStalenessTests: XCTestCase {
         XCTAssertEqual(store.latestCapture?.id, capture.id)
         XCTAssertEqual(try store.require(nil).id, capture.id, "an omitted id must skip the crop")
     }
+
+    /// With several phones bound, a crop must still know whose screen it is —
+    /// tap_region follows it to pick the device.
+    func testACropRemembersItsDevice() {
+        let store = makeStore()
+        let parent = store.register(image: makeImage(100, 100), source: "android", device: "AAA")
+        let area = NormRect(x1: 0, y1: 0, x2: 0.5, y2: 0.5)
+        let crop = store.registerCrop(of: parent, root: area, image: parent.pixels(in: area)!)
+        XCTAssertEqual(crop.device, "AAA")
+        XCTAssertNil(store.register(image: makeImage(10, 10), source: "macos:Safari").device)
+    }
+
+    /// Two devices' screens differ whether or not an action landed, so a diff
+    /// across them is refused rather than reported as a verdict.
+    func testADiffAcrossTwoDevicesIsRefused() async throws {
+        let store = makeStore()
+        let a = store.register(image: makeImage(40, 40), source: "android", device: "AAA")
+        let b = store.register(image: makeImage(40, 40), source: "android", device: "BBB")
+        let c = store.register(image: makeImage(40, 40), source: "android", device: "AAA")
+        let diff = ImageDiffTool(store: store)
+        do {
+            _ = try await diff.call(["frame_a": .string(a.id), "frame_b": .string(b.id)])
+            XCTFail("a cross-device diff must be refused")
+        } catch let failure as ToolFailure {
+            XCTAssertTrue(failure.message.contains("two devices"), failure.message)
+        }
+        _ = try await diff.call(["frame_a": .string(a.id), "frame_b": .string(c.id)])
+    }
+
+    /// The Swift-only Android tools copy `required: device` from the Rust
+    /// schema, so the two sides can never disagree about it.
+    func testDeviceIsRequiredExactlyWhenTheRustSchemaSaysSo() {
+        let multi: JSONValue = .object(["required": .array([.string("x"), .string("device")])])
+        let single: JSONValue = .object(["required": .array([.string("x")])])
+        XCTAssertTrue(requiresDevice(multi))
+        XCTAssertFalse(requiresDevice(single))
+        XCTAssertFalse(requiresDevice(.object([:])))
+    }
 }

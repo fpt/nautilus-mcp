@@ -14,9 +14,17 @@ import Foundation
 /// This is not a per-app composite — nothing here knows what a march or a
 /// resource node is. It is the same perception the primitives offer, with the
 /// capture folded in.
+///
+/// `device` is passed through to `android_observe` untouched, so with several
+/// devices bound the capture comes from the one the caller named — and with
+/// none named, the Rust side refuses rather than guessing.
 @MainActor
-private func captureFresh(observe: MCPTool, frames: FrameStore) async throws -> Frame {
-    _ = try await observe.call([:])
+private func captureFresh(
+    observe: MCPTool, frames: FrameStore, arguments: [String: JSONValue]
+) async throws -> Frame {
+    var observeArgs: [String: JSONValue] = [:]
+    if let device = arguments["device"] { observeArgs["device"] = device }
+    _ = try await observe.call(observeArgs)
     guard let frame = frames.latestCapture else {
         throw ToolFailure("the device did not return a frame")
     }
@@ -36,6 +44,9 @@ public final class AndroidReadTextTool: MCPTool {
         self.frames = frames
     }
 
+    /// Required exactly when `android_observe` requires it: several devices.
+    private var required: [String] { requiresDevice(observe.inputSchema) ? ["device"] : [] }
+
     public var name: String { "android_read_text" }
     public var description: String {
         "Read the text currently on the Android screen. Captures a fresh screenshot first, so "
@@ -47,6 +58,10 @@ public final class AndroidReadTextTool: MCPTool {
     }
     public var inputSchema: JSONValue {
         .objectSchema(properties: [
+            "device": .property(
+                "string",
+                "Which Android device, as for android_observe. Needed when more than one is "
+                    + "bound."),
             "region": NormRect.schema,
             "languages": .object([
                 "type": .string("array"),
@@ -55,11 +70,12 @@ public final class AndroidReadTextTool: MCPTool {
             ]),
             "min_confidence": .numberProperty(
                 "Drop results below this confidence (default 0).", minimum: 0, maximum: 1),
-        ])
+        ], required: required)
     }
 
     public func call(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {
-        let frame = try await captureFresh(observe: observe, frames: frames)
+        let frame = try await captureFresh(
+            observe: observe, frames: frames, arguments: arguments)
         let area = NormRect.from(arguments["region"])
         let items = try TextReader.read(
             frame: frame, area: area,
@@ -99,6 +115,11 @@ public final class AndroidLookForTool: MCPTool {
         self.prototypes = prototypes
     }
 
+    /// Required exactly when `android_observe` requires it: several devices.
+    private var required: [String] {
+        ["prototype"] + (requiresDevice(observe.inputSchema) ? ["device"] : [])
+    }
+
     public var name: String { "android_look_for" }
     public var description: String {
         "Find a previously learned UI element on the Android screen right now. Captures a fresh "
@@ -112,6 +133,10 @@ public final class AndroidLookForTool: MCPTool {
         .objectSchema(
             properties: [
                 "prototype": .property("string", "Prototype id, e.g. farlight_cod/march_button."),
+                "device": .property(
+                    "string",
+                    "Which Android device, as for android_observe. Needed when more than one is "
+                        + "bound."),
                 "region": NormRect.schema,
                 "min_score": .numberProperty(
                     "Report nothing below this (default 0.25).", minimum: 0, maximum: 1),
@@ -123,13 +148,14 @@ public final class AndroidLookForTool: MCPTool {
                     "items": .object(["type": .string("number")]),
                 ]),
             ],
-            required: ["prototype"])
+            required: required)
     }
 
     public func call(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {
         let name = try arguments.string("prototype")
         let prototype = try prototypes.load(name)
-        let frame = try await captureFresh(observe: observe, frames: frames)
+        let frame = try await captureFresh(
+            observe: observe, frames: frames, arguments: arguments)
 
         let area = NormRect.from(arguments["region"]) ?? prototype.searchPrior?.rect ?? .full
         let floor = arguments["min_score"]?.doubleValue ?? 0.25

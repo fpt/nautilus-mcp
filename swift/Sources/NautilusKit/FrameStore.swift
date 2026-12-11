@@ -149,6 +149,11 @@ public final class Frame {
     public let image: CGImage
     /// Where the image came from, e.g. `android` or `macos:Safari`.
     public let source: String
+    /// The Android serial the image came from, when it came from a device.
+    /// With several devices bound, `source` alone (`android`) cannot say which
+    /// screen this is — and a tap or a diff against the wrong one is silent.
+    /// Crops inherit it.
+    public let device: String?
     public let capturedAt: Date
     /// The world's interaction epoch when this image was captured. A frame from
     /// an earlier epoch describes a screen that has since been acted upon — see
@@ -162,12 +167,13 @@ public final class Frame {
     public private(set) var regions: [Region] = []
 
     init(
-        id: String, image: CGImage, source: String, originRect: NormRect, rootId: String,
-        observedEpoch: UInt64
+        id: String, image: CGImage, source: String, device: String? = nil,
+        originRect: NormRect, rootId: String, observedEpoch: UInt64
     ) {
         self.id = id
         self.image = image
         self.source = source
+        self.device = device
         self.capturedAt = Date()
         self.originRect = originRect
         self.rootId = rootId
@@ -216,7 +222,8 @@ public final class Frame {
     public var summary: String {
         let size = "\(pixelWidth)x\(pixelHeight)"
         return isCrop
-            ? "\(id) (crop of \(rootId), \(size))" : "\(id) (\(source), \(size))"
+            ? "\(id) (crop of \(rootId), \(size))"
+            : "\(id) (\(source)\(device.map { " \($0)" } ?? ""), \(size))"
     }
 }
 
@@ -276,12 +283,12 @@ public final class FrameStore {
     public var ids: [String] { frames.map(\.id) }
 
     @discardableResult
-    public func register(image: CGImage, source: String) -> Frame {
+    public func register(image: CGImage, source: String, device: String? = nil) -> Frame {
         // A freshly captured frame is its own root and covers itself entirely.
         let id = nextId()
         let frame = Frame(
-            id: id, image: image, source: source, originRect: .full, rootId: id,
-            observedEpoch: epoch)
+            id: id, image: image, source: source, device: device, originRect: .full,
+            rootId: id, observedEpoch: epoch)
         append(frame)
         return frame
     }
@@ -291,8 +298,8 @@ public final class FrameStore {
     public func registerCrop(of parent: Frame, root: NormRect, image: CGImage) -> Frame {
         // A crop is exactly as current as the frame it came out of.
         let frame = Frame(
-            id: nextId(), image: image, source: parent.source, originRect: root,
-            rootId: parent.rootId, observedEpoch: parent.observedEpoch)
+            id: nextId(), image: image, source: parent.source, device: parent.device,
+            originRect: root, rootId: parent.rootId, observedEpoch: parent.observedEpoch)
         append(frame)
         return frame
     }

@@ -478,6 +478,10 @@ public protocol AndroidControllerProtocol : AnyObject {
     
     func serial()  -> String
     
+    func summary()  -> String
+    
+    func targetSerial(name: String, argsJson: String)  -> String?
+    
     func tools()  -> [ToolSpec]
     
 }
@@ -552,6 +556,22 @@ open func call(name: String, argsJson: String)throws  -> ToolOutput {
 open func serial() -> String {
     return try!  FfiConverterString.lift(try! rustCall() {
     uniffi_nautilus_core_fn_method_androidcontroller_serial(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func summary() -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_nautilus_core_fn_method_androidcontroller_summary(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func targetSerial(name: String, argsJson: String) -> String? {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_nautilus_core_fn_method_androidcontroller_target_serial(self.uniffiClonePointer(),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(argsJson),$0
     )
 })
 }
@@ -1108,6 +1128,12 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nautilus_core_checksum_method_androidcontroller_serial() != 7920) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nautilus_core_checksum_method_androidcontroller_summary() != 49131) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nautilus_core_checksum_method_androidcontroller_target_serial() != 21864) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nautilus_core_checksum_method_androidcontroller_tools() != 3536) {

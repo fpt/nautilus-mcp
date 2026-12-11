@@ -68,8 +68,17 @@ interface AndroidController {
     [Throws=NautilusError]
     constructor(string? serial);
 
-    // The serial this controller is pinned to.
+    // The bound serials, comma-separated.
     string serial();
+
+    // What was bound and what was not (e.g. an `unauthorized` device), for a
+    // startup note.
+    string summary();
+
+    // The serial a call to `name` with these arguments would act on, or null
+    // for a tool bound to no single device or arguments that name none. Lets
+    // Swift record which device a frame came from.
+    string? target_serial([ByRef] string name, [ByRef] string args_json);
 
     // Every Android tool, for the MCP server's tools/list.
     sequence<ToolSpec> tools();

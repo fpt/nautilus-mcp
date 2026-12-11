@@ -61,9 +61,10 @@ through UniFFI and nothing else.
 
 | File | Purpose |
 |------|---------|
-| `lib.rs` | UniFFI exports: `AndroidController` (bind a device, list tools, call one by name), `ToolSpec`/`ToolOutput`, `NautilusError`. |
+| `lib.rs` | UniFFI exports: `AndroidController` (bind devices, list tools, call one by name, say which device a call targets), `ToolSpec`/`ToolOutput`, `NautilusError`. |
 | `android/device.rs` | adb transport: rotation-aware geometry, normalized→pixel, timeouts. |
-| `android/tools.rs` | The `android_*` primitives as `ToolHandler`s. |
+| `android/set.rs` | `DeviceSet`: the bound devices, and which one a call's `device` argument names. |
+| `android/tools.rs` | The `android_*` primitives as `ToolHandler`s, plus `android_devices`. |
 | `tool.rs` | `ToolHandler` / `ToolResult`. |
 | `image.rs` | `ImageContent`, plus the PNG codec Swift borrows — see **ImageIO is unusable** below. |
 | `config.rs` | TOML, parsed here and handed to Swift as JSON — Swift has no parser and this project has no Swift dependencies. |
@@ -188,6 +189,50 @@ MCP draws a line, and so do we:
 
 `ToolFailure` and `ProtocolFailure` are separate types so this cannot be got
 wrong by accident.
+
+### More than one device, and never a guess
+
+`--android auto` binds **every** attached device that is ready; a serial, or
+several separated by commas, binds those. It used to refuse two devices
+outright, which turned the Android tools off the moment a second phone was
+plugged in for something else.
+
+With one device bound, nothing changes for the caller: `device` is accepted
+and optional. With several, every device-bound tool takes a **required**
+`device` argument — a serial, a model as adb reports it (`Xperia_SP`), or any
+part of either that matches exactly one — and `android_devices` lists them.
+Leaving `device` out is an error that lists the choices, **not** a default: a
+tap always reports success, so one that went to the wrong phone would never
+say so. `android_wait` takes no device; it is time passing for all of them.
+
+Devices attached but not usable (`unauthorized`) are not bound, and the status,
+`android_devices` and "no match" errors name them, so a missing phone has a
+stated reason. That holds for a serial named explicitly too: one adb lists as
+`unauthorized` is skipped and reported, not bound to fail on every call. A
+serial adb does not list at all is still bound as given.
+
+A model is a shortcut only when it names one device: two phones of the same
+model make `Xperia_SP` ambiguous, and the error asks for the serial.
+
+`AndroidController(serial:)` takes the same spec, and the schemas and the
+routing are inside `tools()` and `call()`. The `.udl` gained `summary()` (the
+startup note) and `target_serial(name, args_json)`, which Swift uses to record
+which device a frame came from.
+
+**Frames remember their device**, in both cores. The hub tags each capture
+`android:<serial>`, and an action ages only that source's frames, so tapping
+the handheld leaves the phone's screenshot readable. A wait, a refresh, or an
+action with no single target ages everything. The Swift core records
+`Frame.device` (crops inherit it) but keeps one epoch for everything —
+stricter, never wrong. In both, `image_diff` refuses two frames from different
+devices.
+
+`android_tap_region` taps **the device its frame came from**, so it needs no
+`device`; naming a different one is refused. Without that, a region read off
+the handheld's screen was tapped on the phone, and reported success. The other
+Swift-only tools (`android_read_text`, `android_look_for`) pass `device`
+through, and copy `required: device` from the Rust schema so the two sides
+cannot disagree.
 
 ### Requests are handled one at a time
 
@@ -379,7 +424,21 @@ No device on the Linux dev box, so against fixtures:
   that hides it until "plugged in": tools added, `list_changed` sent once,
   `android_info` and `android_read_text` answered, tools removed on "unplug".
 
-Not verified: the real Swift server as the core on macOS.
+- multiple devices: the real Retroid Pocket 3+ behind an `adb` wrapper that also
+  lists it under a second, fake serial (model `Xperia_SP`) plus an
+  `unauthorized` one: schemas require `device`, an unnamed call is refused
+  with the list, names resolve by serial, model and part, observe and actions
+  report their device, a cross-device `image_diff` is refused, and an action on
+  one device leaves the other's frame fresh while its own goes stale.
+
+On macOS, with the real Swift server as the core and the same Retroid (single
+and behind the two-device wrapper): `android_read_text`/`android_look_for`
+require `device` only when several are bound; a cross-device `image_diff` is
+refused; `android_tap_region` on a crop taps the frame's own device and refuses
+another; an explicitly requested `unauthorized` serial is reported, not bound;
+the startup note names what was and was not bound.
+
+Not verified: a real two-phone session.
 
 ## Configuration
 

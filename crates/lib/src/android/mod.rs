@@ -12,9 +12,13 @@
 //! never sees these tools:
 //!
 //! ```text
-//! VOICE_AGENT_ANDROID=auto          # the only attached device
-//! VOICE_AGENT_ANDROID=71646875653313  # a specific serial
+//! VOICE_AGENT_ANDROID=auto                       # every attached device
+//! VOICE_AGENT_ANDROID=71646875653313             # a specific serial
+//! VOICE_AGENT_ANDROID=71646875653313,YT910S8MLR  # these devices
 //! ```
+//!
+//! With more than one device bound, every tool takes a `device` argument; see
+//! [`DeviceSet`].
 //!
 //! `ADB` overrides the `adb` binary.
 //!
@@ -33,9 +37,11 @@
 //!   crate, and are the other half of the plan's primitive set.
 
 mod device;
+mod set;
 mod tools;
 
 pub use device::{Device, DeviceInfo, Geometry, Pixel};
+pub use set::{DeviceSet, DEVICE_ARG};
 pub use tools::android_tools;
 
 /// Environment variable that enables the Android tools and picks the device.
@@ -44,7 +50,7 @@ pub const ENABLE_ENV: &str = "VOICE_AGENT_ANDROID";
 /// Build the Android tools if the user asked for them.
 ///
 /// Returns `None` when [`ENABLE_ENV`] is unset or empty. A set-but-unusable
-/// value (no device, an unauthorized one, two attached) is an `Err`: the user
+/// value (no device, only an unauthorized one) is an `Err`: the user
 /// explicitly asked for Android, so silence would be the wrong answer.
 pub fn maybe_tools() -> Option<Result<Vec<Box<dyn crate::tool::ToolHandler>>, crate::NautilusError>>
 {
@@ -52,7 +58,7 @@ pub fn maybe_tools() -> Option<Result<Vec<Box<dyn crate::tool::ToolHandler>>, cr
     if spec.trim().is_empty() {
         return None;
     }
-    Some(Device::resolve(&spec).map(|d| android_tools(std::sync::Arc::new(d))))
+    Some(DeviceSet::resolve(&spec).map(|set| android_tools(std::sync::Arc::new(set))))
 }
 
 #[cfg(test)]
@@ -118,6 +124,27 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, "unauthorized");
         assert_eq!(got[0].model, None);
+    }
+
+    /// A serial named explicitly but listed as `unauthorized` is reported, not
+    /// bound; one adb does not list at all is still trusted as given.
+    #[test]
+    fn requested_serials_skip_unusable_ones_and_keep_unlisted_ones() {
+        let out = "List of devices attached\n\
+                   AAA        device usb:1 model:Xperia_SP\n\
+                   BBB\tunauthorized\n";
+        let listed = parse_devices(out);
+        let (ready, unusable) = split_requested(&["AAA", "BBB", "CCC", "AAA", "BBB"], &listed);
+        assert_eq!(
+            ready,
+            vec![
+                ("AAA".to_string(), Some("Xperia_SP".to_string())),
+                ("CCC".to_string(), None),
+            ]
+        );
+        assert_eq!(unusable.len(), 1);
+        assert_eq!(unusable[0].serial, "BBB");
+        assert_eq!(unusable[0].state, "unauthorized");
     }
 
     /// `resolve-activity --brief` prints a `priority=...` preamble before the

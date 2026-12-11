@@ -114,12 +114,12 @@ impl AndroidController {
             .collect()
     }
 
-    /// Not exported over FFI: what was bound and what was not, for a status note.
+    /// What was bound and what was not, for a status note.
     pub fn summary(&self) -> String {
         self.devices.summary()
     }
 
-    /// Not exported over FFI: the serial a call to `name` with these arguments
+    /// The serial a call to `name` with these arguments
     /// would act on, or `None` for a tool bound to no single device
     /// (`android_wait`, `android_devices`) or arguments that name none.
     pub fn target_serial(&self, name: &str, args_json: &str) -> Option<String> {

@@ -114,23 +114,21 @@ impl Device {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .collect();
-            // Explicit serials are trusted as given — adb reports a missing one
-            // on first use — but the listing, when it works, supplies models.
             let listed = probe.list_devices().unwrap_or_default();
-            let model_of = |serial: &str| {
-                listed
-                    .iter()
-                    .find(|d| d.serial == serial)
-                    .and_then(|d| d.model.clone())
-            };
-            let mut devices: Vec<Self> = Vec::new();
-            for serial in wanted {
-                if devices.iter().any(|d| d.serial() == Some(serial)) {
-                    continue;
-                }
-                devices.push(Self::new(Some(serial.to_string())).with_model(model_of(serial)));
+            let (ready, unusable) = split_requested(&wanted, &listed);
+            if ready.is_empty() && !unusable.is_empty() {
+                return Err(NautilusError::ConfigError(format!(
+                    "no usable Android device among those named; adb reports: {}. An \
+                     `unauthorized` device needs the on-screen 'Allow USB debugging' prompt \
+                     accepted.",
+                    describe_infos(&unusable)
+                )));
             }
-            return Ok((devices, Vec::new()));
+            let devices = ready
+                .into_iter()
+                .map(|(serial, model)| Self::new(Some(serial)).with_model(model))
+                .collect();
+            return Ok((devices, unusable));
         }
 
         let listed = probe.list_devices()?;
@@ -467,6 +465,32 @@ pub(crate) fn is_auto(spec: &str) -> bool {
         || spec.eq_ignore_ascii_case("auto")
         || spec.eq_ignore_ascii_case("all")
         || spec == "1"
+}
+
+/// Split explicitly requested serials into those to bind (with the model adb
+/// reported) and those adb lists as attached but not ready.
+///
+/// A serial adb does not list at all is still bound, as given: the listing may
+/// have failed, and adb reports a truly missing device on first use. One it
+/// lists as `unauthorized` or `offline` is not — binding it would only turn
+/// that state into a raw adb error on every call, where the status can name it.
+pub(crate) fn split_requested(
+    wanted: &[&str],
+    listed: &[DeviceInfo],
+) -> (Vec<(String, Option<String>)>, Vec<DeviceInfo>) {
+    let mut ready: Vec<(String, Option<String>)> = Vec::new();
+    let mut unusable: Vec<DeviceInfo> = Vec::new();
+    for &serial in wanted {
+        if ready.iter().any(|(s, _)| s == serial) || unusable.iter().any(|d| d.serial == serial) {
+            continue;
+        }
+        match listed.iter().find(|d| d.serial == serial) {
+            Some(d) if d.state != "device" => unusable.push(d.clone()),
+            Some(d) => ready.push((serial.to_string(), d.model.clone())),
+            None => ready.push((serial.to_string(), None)),
+        }
+    }
+    (ready, unusable)
 }
 
 /// `ABC (unauthorized), DEF (offline)`.

@@ -187,7 +187,7 @@ func runMain() async {
     if let androidSpec, androidSpec != "off" {
         let requested = androidSpec == "auto" ? nil : androidSpec
         do {
-            let androidTools = try makeAndroidTools(serial: requested, store: frames)
+            let (androidTools, summary) = try makeAndroidTools(serial: requested, store: frames)
             tools.append(contentsOf: androidTools)
             // Perception that captures for you, so "what is on screen" can never
             // be answered from a frame taken before the last action.
@@ -196,9 +196,9 @@ func runMain() async {
                 tools.append(
                     AndroidLookForTool(observe: observe, frames: frames, prototypes: prototypes))
             }
-            note("bound Android device, \(androidTools.count) tool(s)")
+            note("bound \(summary); \(androidTools.count) tool(s)")
         } catch {
-            note("no Android tools: \(error.localizedDescription)")
+            note("no Android tools: \(MCPServer.explain(error))")
         }
     }
 

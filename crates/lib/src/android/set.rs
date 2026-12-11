@@ -140,12 +140,17 @@ impl DeviceSet {
         if let Some(d) = self.devices.iter().find(|d| d.serial() == Some(name)) {
             return Ok(d);
         }
-        if let Some(d) = self
+        // An exact model is a shortcut only when it names one device: two
+        // phones of the same model are exactly the bench where guessing hurts.
+        let same_model: Vec<&Arc<Device>> = self
             .devices
             .iter()
-            .find(|d| d.model().is_some_and(|m| m.eq_ignore_ascii_case(name)))
-        {
-            return Ok(d);
+            .filter(|d| d.model().is_some_and(|m| m.eq_ignore_ascii_case(name)))
+            .collect();
+        match same_model.as_slice() {
+            [one] => return Ok(one),
+            [] => {}
+            many => return Err(self.ambiguous(name, many)),
         }
 
         let needle = name.to_ascii_lowercase();
@@ -172,15 +177,19 @@ impl DeviceSet {
                     )
                 }
             ))),
-            many => Err(NautilusError::ConfigError(format!(
-                "{name:?} matches {} devices: {}. Use the serial.",
-                many.len(),
-                many.iter()
-                    .map(|d| d.label())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
+            many => Err(self.ambiguous(name, many)),
         }
+    }
+
+    fn ambiguous(&self, name: &str, many: &[&Arc<Device>]) -> NautilusError {
+        NautilusError::ConfigError(format!(
+            "{name:?} matches {} devices: {}. Use the serial.",
+            many.len(),
+            many.iter()
+                .map(|d| d.label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
     }
 
     /// Add the `device` argument to a tool's schema — required when there is a
@@ -289,6 +298,22 @@ mod tests {
         assert_eq!(picked(&s, json!({"device": "AB"})).unwrap(), "AB");
         let err = picked(&s, json!({"device": "A"})).unwrap_err();
         assert!(err.contains("matches 2 devices"), "{err}");
+    }
+
+    #[test]
+    fn two_devices_of_one_model_are_ambiguous_by_model() {
+        let s = set(&[
+            ("AAAA0001", Some("Xperia_SP")),
+            ("BBBB0002", Some("Xperia_SP")),
+        ]);
+        for name in ["Xperia_SP", "xperia_sp", "xperia"] {
+            let err = picked(&s, json!({ "device": name })).unwrap_err();
+            assert!(err.contains("matches 2 devices"), "{name}: {err}");
+        }
+        assert_eq!(
+            picked(&s, json!({ "device": "BBBB0002" })).unwrap(),
+            "BBBB0002"
+        );
     }
 
     #[test]

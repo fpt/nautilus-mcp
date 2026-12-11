@@ -44,6 +44,9 @@ public final class AndroidReadTextTool: MCPTool {
         self.frames = frames
     }
 
+    /// Required exactly when `android_observe` requires it: several devices.
+    private var required: [String] { requiresDevice(observe.inputSchema) ? ["device"] : [] }
+
     public var name: String { "android_read_text" }
     public var description: String {
         "Read the text currently on the Android screen. Captures a fresh screenshot first, so "
@@ -67,7 +70,7 @@ public final class AndroidReadTextTool: MCPTool {
             ]),
             "min_confidence": .numberProperty(
                 "Drop results below this confidence (default 0).", minimum: 0, maximum: 1),
-        ])
+        ], required: required)
     }
 
     public func call(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {
@@ -112,6 +115,11 @@ public final class AndroidLookForTool: MCPTool {
         self.prototypes = prototypes
     }
 
+    /// Required exactly when `android_observe` requires it: several devices.
+    private var required: [String] {
+        ["prototype"] + (requiresDevice(observe.inputSchema) ? ["device"] : [])
+    }
+
     public var name: String { "android_look_for" }
     public var description: String {
         "Find a previously learned UI element on the Android screen right now. Captures a fresh "
@@ -140,7 +148,7 @@ public final class AndroidLookForTool: MCPTool {
                     "items": .object(["type": .string("number")]),
                 ]),
             ],
-            required: ["prototype"])
+            required: required)
     }
 
     public func call(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {

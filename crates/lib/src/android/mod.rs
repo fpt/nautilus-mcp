@@ -126,6 +126,27 @@ mod tests {
         assert_eq!(got[0].model, None);
     }
 
+    /// A serial named explicitly but listed as `unauthorized` is reported, not
+    /// bound; one adb does not list at all is still trusted as given.
+    #[test]
+    fn requested_serials_skip_unusable_ones_and_keep_unlisted_ones() {
+        let out = "List of devices attached\n\
+                   AAA        device usb:1 model:Xperia_SP\n\
+                   BBB\tunauthorized\n";
+        let listed = parse_devices(out);
+        let (ready, unusable) = split_requested(&["AAA", "BBB", "CCC", "AAA", "BBB"], &listed);
+        assert_eq!(
+            ready,
+            vec![
+                ("AAA".to_string(), Some("Xperia_SP".to_string())),
+                ("CCC".to_string(), None),
+            ]
+        );
+        assert_eq!(unusable.len(), 1);
+        assert_eq!(unusable[0].serial, "BBB");
+        assert_eq!(unusable[0].state, "unauthorized");
+    }
+
     /// `resolve-activity --brief` prints a `priority=...` preamble before the
     /// component, so the line is found by prefix, not by position.
     #[test]

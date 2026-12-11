@@ -110,7 +110,7 @@ Or in an MCP client's config file:
 
 | flag | |
 |---|---|
-| `--android <serial\|auto\|off>` | which device to bind (default `auto`) |
+| `--android <serials\|auto\|off>` | which devices to bind: `auto` (the default) binds every attached device; or one serial, or several separated by commas. With more than one bound, the `android_` tools take a `device` argument (a serial, a model such as `Xperia_SP`, or a unique part of either), and `android_devices` lists them |
 | `--voice <identifier>` | voice for `say` (or `NAUTILUS_TTS_VOICE`) |
 | `--config <path>` | the config file (or `NAUTILUS_CONFIG`; default `~/.config/nautilus/config.toml`) |
 | `--core <path\|off>` | the core server (default: `nautilus-mcp-macos` beside the binary, else in-process) |

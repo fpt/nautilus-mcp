@@ -58,7 +58,10 @@ var usage: String { """
     Speaks MCP over stdio; point an MCP client at this binary.
 
     Options:
-      --android <serial|auto|off>  Which Android device to bind (default: auto).
+      --android <serials|auto|off> Which Android devices to bind (default: auto,
+                                   every attached device). One serial, or several
+                                   separated by commas; with more than one bound,
+                                   the android_ tools take a `device` argument.
                                    "off" leaves the android_ tools out entirely.
       --config <path>              Configuration file (TOML). Default:
                                    $NAUTILUS_CONFIG, else

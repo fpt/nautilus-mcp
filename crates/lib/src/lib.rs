@@ -80,27 +80,58 @@ pub struct ToolOutput {
     pub images: Vec<ToolImage>,
 }
 
-/// A bound Android device and the tools that drive it.
+/// The bound Android devices and the tools that drive them.
 ///
-/// Construction resolves the device up front so a misconfiguration surfaces at
-/// start-up with a cause ("no device attached", "unauthorized", "two attached")
-/// rather than as every tool call failing later.
+/// Construction resolves the devices up front so a misconfiguration surfaces
+/// at start-up with a cause ("no device attached", "unauthorized") rather than
+/// as every tool call failing later.
 pub struct AndroidController {
-    device: Arc<android::Device>,
+    devices: Arc<android::DeviceSet>,
     tools: Vec<Box<dyn tool::ToolHandler>>,
 }
 
 impl AndroidController {
-    /// Bind a device. `serial` of `None` means "the only one attached".
+    /// Bind devices. `serial` of `None` means every attached device; otherwise
+    /// it is one serial, several separated by commas, or `auto`.
     pub fn new(serial: Option<String>) -> Result<Self, NautilusError> {
         let spec = serial.unwrap_or_else(|| "auto".to_string());
-        let device = Arc::new(android::Device::resolve(&spec)?);
-        let tools = android::android_tools(device.clone());
-        Ok(Self { device, tools })
+        let devices = Arc::new(android::DeviceSet::resolve(&spec)?);
+        let tools = android::android_tools(devices.clone());
+        Ok(Self { devices, tools })
     }
 
+    /// The bound serials, comma-separated — one serial when one is bound.
     pub fn serial(&self) -> String {
-        self.device.serial().unwrap_or_default().to_string()
+        self.serials().join(",")
+    }
+
+    /// Not exported over FFI: the Rust hub's view of the bound devices.
+    pub fn serials(&self) -> Vec<String> {
+        self.devices
+            .devices()
+            .iter()
+            .filter_map(|d| d.serial().map(str::to_string))
+            .collect()
+    }
+
+    /// Not exported over FFI: what was bound and what was not, for a status note.
+    pub fn summary(&self) -> String {
+        self.devices.summary()
+    }
+
+    /// Not exported over FFI: the serial a call to `name` with these arguments
+    /// would act on, or `None` for a tool bound to no single device
+    /// (`android_wait`, `android_devices`) or arguments that name none.
+    pub fn target_serial(&self, name: &str, args_json: &str) -> Option<String> {
+        if matches!(name, "android_wait" | "android_devices") {
+            return None;
+        }
+        let args: serde_json::Value = if args_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(args_json).ok()?
+        };
+        self.devices.pick(&args).ok()?.serial().map(str::to_string)
     }
 
     pub fn tools(&self) -> Vec<ToolSpec> {

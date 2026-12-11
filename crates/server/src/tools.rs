@@ -18,7 +18,7 @@ pub type Frames = Rc<RefCell<FrameStore>>;
 
 fn frame_id_property() -> Value {
     json!({ "type": "string",
-            "description": "Frame to work on, from android_observe. Omit for the most recent capture." })
+            "description": "Frame to work on, from android_observe. Omit for the most recent capture, from whichever device was observed last." })
 }
 
 fn opt_str<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
@@ -44,7 +44,7 @@ fn resolve(args: &Args, frames: &Frames) -> Result<(Rc<Frame>, Option<NormRect>)
 /// Android tools that only look. Everything else — `android_wait` included —
 /// is assumed to change the world, so a primitive added on the Rust side later
 /// is stale-safe without anyone remembering to list it here.
-const OBSERVATIONAL: [&str; 2] = ["android_observe", "android_info"];
+const OBSERVATIONAL: [&str; 3] = ["android_observe", "android_info", "android_devices"];
 
 pub struct AndroidTool {
     controller: Rc<AndroidController>,
@@ -55,18 +55,30 @@ pub struct AndroidTool {
 
 impl AndroidTool {
     /// Run the primitive and register any image it produced as a frame.
+    ///
+    /// Frames are tagged with the device they came from, and an action ages
+    /// only that device's frames — so with two devices bound, tapping one does
+    /// not make the other's screenshot unreadable.
     fn run(&self, args: &Args) -> Result<ToolOutput, ToolFailure> {
-        let output = self.controller.call(
-            self.spec.name.clone(),
-            Value::Object(args.clone()).to_string(),
-        )?;
+        let args_json = Value::Object(args.clone()).to_string();
+        let source = self
+            .controller
+            .target_serial(&self.spec.name, &args_json)
+            .map(|serial| format!("android:{serial}"));
+        let output = self.controller.call(self.spec.name.clone(), args_json)?;
         if !OBSERVATIONAL.contains(&self.spec.name.as_str()) {
-            self.frames.borrow_mut().world_changed();
+            match &source {
+                Some(source) => self.frames.borrow_mut().source_changed(source),
+                None => self.frames.borrow_mut().world_changed(),
+            }
         }
         let mut text = output.text;
         if let Some(first) = output.images.first() {
             if let Ok(decoded) = decode_png_base64(&first.base64) {
-                let f = self.frames.borrow_mut().register(decoded, "android");
+                let f = self
+                    .frames
+                    .borrow_mut()
+                    .register(decoded, source.as_deref().unwrap_or("android"));
                 text.push_str(&format!(
                     " frame_id={} — crop or diff it without re-capturing.",
                     f.id
@@ -100,12 +112,15 @@ impl Tool for AndroidTool {
     }
 }
 
-/// Bind a device and wrap every primitive it offers. Fails with the reason when no usable device is attached.
+/// Bind the devices `spec` names (`auto` for every attached one) and wrap
+/// every primitive. Returns the tools and a summary of what was bound; fails
+/// with the reason when no usable device is attached.
 pub fn android_tools(
-    serial: Option<String>,
+    spec: Option<String>,
     frames: &Frames,
-) -> Result<Vec<Box<dyn Tool>>, String> {
-    let controller = Rc::new(AndroidController::new(serial).map_err(|e| e.to_string())?);
+) -> Result<(Vec<Box<dyn Tool>>, String), String> {
+    let controller = Rc::new(AndroidController::new(spec).map_err(|e| e.to_string())?);
+    let summary = controller.summary();
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     for spec in controller.tools() {
         let schema = serde_json::from_str(&spec.input_schema)
@@ -117,7 +132,7 @@ pub fn android_tools(
             frames: frames.clone(),
         }));
     }
-    Ok(tools)
+    Ok((tools, summary))
 }
 
 // ============================================================================
@@ -215,6 +230,14 @@ impl Tool for ImageDiffTool {
             return Err(ToolFailure::new(format!(
                 "frame_a and frame_b are the same frame ({})",
                 a.id
+            )));
+        }
+        // Two devices' screens differ everywhere, and that says nothing about
+        // whether an action landed.
+        if a.source != b.source {
+            return Err(ToolFailure::new(format!(
+                "{} came from {} but {} came from {}; compare two frames from the same device",
+                a.id, a.source, b.id, b.source
             )));
         }
         let threshold = args

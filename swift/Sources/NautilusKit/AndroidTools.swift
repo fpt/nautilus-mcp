@@ -90,6 +90,9 @@ public final class AndroidTapRegionTool: MCPTool {
             "frame_id": FrameArgs.frameIdProperty,
             "region_id": .property("string", "A region id from image_regions on that frame."),
             "region": NormRect.schema,
+            "device": .property(
+                "string",
+                "Which Android device, as for android_tap. Needed when more than one is bound."),
         ])
     }
 
@@ -107,9 +110,11 @@ public final class AndroidTapRegionTool: MCPTool {
         }
         let centre = NormRect(
             x1: target.centerX, y1: target.centerY, x2: target.centerX, y2: target.centerY)
-        let args = try JSONValue.object([
-            "x": .number(centre.x1), "y": .number(centre.y1),
-        ]).serialized()
+        var tapArgs: [String: JSONValue] = ["x": .number(centre.x1), "y": .number(centre.y1)]
+        // With several devices bound the Rust side needs to know which; it
+        // refuses an unnamed tap rather than guess.
+        if let device = arguments["device"] { tapArgs["device"] = device }
+        let args = try JSONValue.object(tapArgs).serialized()
         let output = try controller.call(name: "android_tap", argsJson: args)
         store.worldChanged()
         return MCPToolResult(text: output.text)

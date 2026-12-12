@@ -17,6 +17,7 @@ mod cli;
 mod frames;
 mod mcp;
 mod proxy;
+mod run;
 mod tools;
 
 use std::cell::RefCell;

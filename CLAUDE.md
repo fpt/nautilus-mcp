@@ -26,7 +26,8 @@ MCP client ──stdio──> nautilus-mcp (Rust hub, crates/server)
                         │                            └─ macOS: nautilus-mcp-macos ↓ (stdio, supervised)
                         │  [servers.*] → <name>__<tool>   stdio, streamable HTTP, SSE (+ OAuth)
                         │  [wrapper.*] → <name>           one fixed shell command each
-                        └  nautilus_status / _refresh / _restart / _search_tools / _call_tool
+                        ├  nautilus_status / _refresh / _restart / _search_tools / _call_tool
+                        └  nautilus_run "<command>"     built-in commands (run/), through the tools above
 
 nautilus-mcp-macos ──stdio, line-delimited JSON-RPC 2.0──>  NautilusMcp (main.swift)
                                                           │
@@ -260,6 +261,9 @@ project's own commands through it.
 | `proxy/auth.rs` | credentials and the OAuth flow |
 | `proxy/config.rs` | `[servers.*]` / `[wrapper.*]`, loading and comment-preserving edits |
 | `proxy/search.rs`, `proxy/wrapper.rs` | tool search; wrapper tools |
+| `run/mod.rs` | `nautilus_run`: command lines, the session (tap, observe, steps, budget), help |
+| `run/vision.rs`, `run/glyphs/` | pixel helpers, and the digit reader with its labelled samples |
+| `run/cod.rs` | the Call of Dragons commands — the only file that knows the game |
 
 ### One config, and it is nautilus's
 
@@ -326,7 +330,7 @@ The name starts with the reserved prefix, so no configured server can take it.
 | core | `android_tap`, `macos_capture_window` |
 | proxied | `godev__search_godoc` |
 | wrapper | `test` |
-| built-in | `nautilus_status`, `nautilus_refresh`, `nautilus_restart`, `nautilus_search_tools`, `nautilus_call_tool` |
+| built-in | `nautilus_status`, `nautilus_refresh`, `nautilus_restart`, `nautilus_search_tools`, `nautilus_call_tool`, `nautilus_run` |
 
 Server and wrapper names: up to 32 of `[A-Za-z0-9_-]`, no `__`, not starting
 with `nautilus`. A wrapper whose name a core tool already has is **not listed** —
@@ -691,6 +695,10 @@ Composite, app-aware tools (`find_and_click_text`, `train_archer`) belong
 **above** this server, not in it. That boundary is what lets the same server
 drive a different application unchanged.
 
+The one exception is deliberate and fenced off: `nautilus_run` commands (see
+**Commands**), which are app-aware by design, live in `run/`, act only through
+the same tools a client could call, and add nothing to the tool list.
+
 ### ImageIO is unusable — PNG coding goes through Rust
 
 `ImageCoding` (Swift) delegates PNG encode and decode to the Rust core's `png`
@@ -919,6 +927,128 @@ must fail the tool call, not hang the server.
   nothing.
 - **No hover-driven inspection**, per the first bullet; crop, OCR, region
   proposal and diff are all present now, on both sources.
+
+## Commands (`nautilus_run`)
+
+`nautilus_run` takes a command line — `cod.goto 1140 810`, `cod.marches`,
+`help` — and carries out a whole objective through the `android_` tools,
+checking **every step against a fresh screenshot** before the next.
+
+| command | |
+|---|---|
+| `cod.state` | map (with the camera's exact X/Y, and any panel open) or covered |
+| `cod.goto X Y` | the game's go-to box: types, checks what it typed, confirms the readout |
+| `cod.inspect [X Y]` | tap a tile's object, read its panel: kind, exact X/Y, buttons, a crop |
+| `cod.explore [radius=] [max=]` | every badge in view (and neighbouring views): kind and exact X/Y |
+| `cod.marches` | slots used/total; each march's X/Y, timer and state (gathering / marching / returning) |
+| `cod.gather X Y` | send a new march to the node at X/Y; confirmed from the march list |
+| `cod.return <row \| X Y \| all>` | recall a march; confirmed by its recall button disappearing |
+| `cod.inventory [tab=]` | open the bag, optionally a tab; screenshot |
+| `cod.daily` | daily challenges: each row's progress and button |
+| `cod.close` | back to the map: panels, the march panel, back-arrow dialogs, promotions |
+
+### Why commands, and why here
+
+Driving Call of Dragons through the primitives worked with Claude as the
+client and not with others (codex, qwen). The hazards are the ones the
+primitives leave to the client, and every one of them was hit while writing
+these commands: a tap that did not take, a panel that opened over the spot
+the next tap was aimed at, a keypad that opens somewhere else for the second
+field, a coordinate read off the wrong frame. Each sequence that a model had
+to rediscover every session — and could get wrong at any of a dozen steps — is
+a command here, written once, verified once.
+
+They are **not MCP tools**: one `nautilus_run` takes a line, so the tool list
+does not grow with them, and `help` is the catalogue (the tool's description
+lists them too, for a model that never calls `help`). They act **only through
+the hub's own routing** (`android_tap`, `android_observe`), so they work
+against the in-process core and the Swift core alike, and the frame store's
+rules still hold. Nothing outside `run/cod.rs` knows the game exists.
+
+A command that cannot confirm where it is **stops**, with the step log and a
+half-size screenshot of where it stopped. It does not carry on blind: during
+development one unverified dismiss tap hit an event chest and opened a sale,
+and the next three taps landed on the sale.
+
+### Navigation is the go-to box, not keys or dragging
+
+The obvious alternatives were tried on the device and do not work:
+
+| | |
+|---|---|
+| `input keyevent DPAD_*`, WASD, gamepad source, `--longpress` | the camera does not move |
+| mouse wheel / pinch | Android 11's `input` has neither; the Retroid's virtual mouse has no wheel axis |
+| drag | works, but coarsely (a 300 px drag moved the camera 2 tiles) and inexactly; the readout then has to be read to know where it went |
+
+The game's own coordinate box (the magnifier beside the readout) jumps the
+camera to an exact tile, centred, at a standard zoom. Its keypad is the game's,
+not the Android IME — `input text` types nothing into it — so digits are
+tapped, and the Y keypad opens 120 px right of the X one. A go-to costs about
+20 s, almost all of it the device: a tap is ~0.65 s (`input` starts a JVM) and a
+screenshot ~1.0 s (PNG encoding on the device), and it checks itself at every
+step.
+
+### Reading digits without OCR
+
+`run/vision.rs` reads a short line of digits and punctuation in the game's
+font, at a place known to hold one — the readout, a panel footer, a march row.
+It is **not OCR** and must not grow into it; see *There is no OCR on Linux*.
+The rule it is built around is the same: **a glyph is read correctly or
+refused, never read as a different digit**, and callers parse with a strict
+pattern, so a refusal becomes "could not read", never a wrong number.
+
+- Glyphs are column runs of ink inside the text's row band; each is matched to
+  labelled samples (`run/glyphs/*.png` + `labels.tsv`; the samples *are* the
+  templates).
+- A match must beat the nearest *other* character by 1.4x. Distance alone
+  cannot catch a digit whose own template is missing: with the readout's only 9
+  left out, it sat at 0.035 from a 0, inside the range of correct reads.
+- The threshold comes from the crop's own contrast, which shifts with what else
+  the crop holds, so each line is read at three thresholds and a glyph kept only
+  where two agree. One threshold alone called a 7 a Y.
+- `parse_xy` refuses a number that runs into a `?`. Without that, `Y:796` read
+  as `Y:7??` came back as 7 — a real bug, caught on a live panel.
+
+The test `without_its_own_templates_a_sample_is_refused_never_misread` is
+leave-one-out over every sample, and asserts exactly that property. Adding a
+sample: crop it, add a line to `labels.tsv` (`_` for a glyph present but not
+learned, such as a footer's kanji), list it in `SAMPLES`. Real screenshots can
+be run through every detector with
+`NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens -- --ignored --nocapture`.
+
+### What the game taught
+
+- **An object's panel names the tile it stands on, but its sprite is drawn
+  ~70 px above that tile.** After `cod.goto` to a node's coordinates the node is
+  just above the centre, and the centre itself is bare ground of the same tile
+  ("empty X:1151 Y:802" under a node whose own panel says X:1151 Y:802).
+  `cod.inspect` therefore taps the badge nearest the centre first and checks
+  the footer.
+- **Tile panels are recognised by their button row plus a parseable footer**,
+  never by colour alone, and the kind by the buttons: blue-red-blue is an empty
+  tile (移転 — city relocation — is the first; nothing presses it), one blue is
+  a resource (採集), one red a darkling (攻撃), gold a beast (捕獲). A
+  darkling's footer is ~46 px lower (a checkbox row sits between), and its
+  portrait covers the readout — so `cod.close` checks for a panel before
+  deciding the map is covered.
+- **The march list exists only while a march is out.** With every march
+  home, the hero column and its toggle vanish, and the toggle moves with the
+  number of marches (y 312 with five, 335 with one) — so it is found, not
+  remembered. A row's state is its tint plus its button: green gathering,
+  blue with the gold recall button marching out, blue without it returning
+  (and a returning row's X/Y is the city's). Recall asks no confirmation.
+- **Gathering is 採集 → 部隊作成 → 進軍.** 採集 zooms the map out into a
+  march-select view whose card offers 部隊作成; the composition screen comes
+  pre-filled with the game's default heroes and troops. `cod.gather` sends that
+  default, refusing only an empty one.
+- **Taps do not always take.** アイテム needed three taps once and one the next
+  time; every opener retries and checks.
+- **Never BACK.** It asks to quit the game. `cod.close` uses the dialog's own
+  back arrow, a promotion's X (found by shape: its dark pixels lie on the
+  diagonals), or a tap on the map away from a panel.
+
+Measured on the Retroid Pocket 3+ (1336x752), the only screen these were
+written against; another size is resampled to it, untested.
 
 ## Build & Run
 

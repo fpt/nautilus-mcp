@@ -9,6 +9,24 @@ app:
   orientation: landscape
 
 # ---------------------------------------------------------------------------
+# Prefer the built-in commands. nautilus_run carries out these objectives
+# itself, checking every step against the screen — `nautilus_run help` lists
+# them. The skills below remain the reference for what the commands do not
+# cover yet (attacking, chests, the merchant).
+# ---------------------------------------------------------------------------
+commands:
+  - {run: "cod.state",          replaces: state_detection}
+  - {run: "cod.goto X Y",       replaces: "panning the map by hand"}
+  - {run: "cod.inspect X Y",    replaces: "tapping a tile and reading its panel"}
+  - {run: "cod.explore",        replaces: "hunting the map by eye for nodes and darklings"}
+  - {run: "cod.marches",        replaces: check_marches}
+  - {run: "cod.gather X Y",     replaces: "tapping a node, 採集, 部隊作成, 進軍"}
+  - {run: "cod.return <row|X Y|all>", replaces: "the march panel's recall button"}
+  - {run: "cod.daily",          replaces: "steps 1-3 of complete_daily_challenges"}
+  - {run: "cod.inventory",      replaces: "opening アイテム"}
+  - {run: "cod.close",          replaces: "closing panels and promotions (never BACK)"}
+
+# ---------------------------------------------------------------------------
 # Rules that apply to everything. Each was learned by getting it wrong.
 # ---------------------------------------------------------------------------
 house_rules:
@@ -145,7 +163,9 @@ state_detection:
         coordinates K:<server> X:<n> Y:<n>
   note: >
     The top-right label is the only reliable city/map discriminator. The
-    lower-left toggle icon looks identical in both states.
+    lower-left toggle icon looks identical in both states. The map coordinates
+    are now at the TOP LEFT, beside the magnifier that opens the go-to box
+    (cod.goto drives it).
 
 # ---------------------------------------------------------------------------
 # Appearances learned with visual_learn, stored under resources/farlight_cod/.

@@ -45,6 +45,7 @@ MCP client (Claude Code, …)
 | `android_read_text` | capture and read the screen's text in one call |
 | `android_look_for` | capture and locate a learned element in one call |
 | `browser_observe` | read the page in Safari as roles, names and ids |
+| `nautilus_run` | built-in commands: whole objectives, each step checked — `nautilus_run help` |
 
 **The browser is read, never driven.** `browser_observe` is the only browser
 tool, and it has no counterpart that clicks, types, scrolls or navigates. The
@@ -53,6 +54,15 @@ so a synthesized click would land on a link nobody chose, and could not be taken
 back. Reading costs them nothing. Anything that has to act on a browser belongs
 above this server, where a person can see it coming. Safari and Edge answer;
 Chrome publishes no page through Accessibility and reads as toolbar only.
+
+**Commands for whole objectives.** `nautilus_run` takes a command line and
+carries out the objective through the tools above, checking every step against
+the screen and stopping, with a screenshot, when it cannot confirm one. The
+first set is for Call of Dragons — `cod.goto 1140 810` (exact navigation through
+the game's own go-to box), `cod.explore` (every node and creature in view, with
+exact coordinates), `cod.marches`, `cod.gather X Y`, `cod.return`, `cod.inspect`, `cod.daily`,
+`cod.inventory`, `cod.close` — for clients that cannot reliably plan and check a
+dozen taps themselves.
 
 **The tool list describes this machine.** A Mac without Apple Intelligence does
 not advertise `ask_local_model`; with no device attached the `android_` tools are

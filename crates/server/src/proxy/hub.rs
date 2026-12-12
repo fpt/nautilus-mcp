@@ -29,6 +29,7 @@ pub const RESTART: &str = "nautilus_restart";
 pub const SEARCH: &str = "nautilus_search_tools";
 pub const CALL: &str = "nautilus_call_tool";
 pub const REFRESH: &str = "nautilus_refresh";
+pub use crate::run::RUN;
 /// The supervised Swift server's name in status and `nautilus_restart`. It
 /// starts with the reserved prefix, so no configured server can take it.
 pub const CORE_NAME: &str = "nautilus-macos";
@@ -346,6 +347,7 @@ impl Hub {
             REFRESH => return Ok(self.refresh_core()),
             RESTART => return Ok(self.restart_tool(args)),
             SEARCH => return Ok(self.search_tool(args)),
+            RUN => return Ok(crate::run::run(self, args)),
             CALL => {
                 let Some(inner) = args.get("name").and_then(Value::as_str) else {
                     return Ok(error_result("missing string `name`"));
@@ -485,6 +487,7 @@ impl Hub {
                     "arguments": { "type": "object", "description": "Arguments matching the tool's input schema" },
                 }, "required": ["name"] },
             }),
+            crate::run::definition(),
         ]
     }
 
@@ -739,6 +742,19 @@ fn list_or_none(names: &[String]) -> String {
         "(none configured yet)".into()
     } else {
         names.join(", ")
+    }
+}
+
+/// Commands reach the device through the same routing a client's call takes,
+/// so they work against either core, and against a proxied server's tools.
+impl crate::run::Device for Hub {
+    fn call_tool(&mut self, name: &str, args: Value) -> Value {
+        let args = match args {
+            Value::Object(o) => o,
+            _ => Args::new(),
+        };
+        self.route(name, &args)
+            .unwrap_or_else(|UnknownTool(m)| error_result(format!("nautilus-mcp: {m}")))
     }
 }
 

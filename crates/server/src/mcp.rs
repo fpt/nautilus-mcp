@@ -279,7 +279,8 @@ mod tests {
                 "nautilus_refresh",
                 "nautilus_restart",
                 "nautilus_search_tools",
-                "nautilus_call_tool"
+                "nautilus_call_tool",
+                "nautilus_run"
             ]
         );
     }

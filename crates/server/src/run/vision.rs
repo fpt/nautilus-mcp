@@ -13,8 +13,6 @@
 //! callers parse with a pattern (`X:<digits>Y:<digits>`), so a misread is a
 //! refusal rather than a wrong number.
 
-use std::sync::OnceLock;
-
 use nautilus_core::RawImage;
 
 /// A pixel rectangle, `x2`/`y2` exclusive.
@@ -455,53 +453,6 @@ pub struct Reader {
     templates: Vec<Template>,
 }
 
-macro_rules! samples {
-    ($($f:literal),* $(,)?) => { &[$(($f, include_bytes!(concat!("glyphs/", $f)) as &[u8])),*] };
-}
-
-/// The samples, compiled in. Every file `labels.tsv` names must be listed
-/// here; the test says which one is missing.
-const SAMPLES: &[(&str, &[u8])] = samples![
-    "hud-1131-806.png",
-    "hud-1133-808.png",
-    "hud-1140-810.png",
-    "hud-1157-796.png",
-    "foot-1139-809.png",
-    "foot-1140-810.png",
-    "foot-1140-811.png",
-    "foot-1141-809.png",
-    "foot-1142-811.png",
-    "foot-1156-796.png",
-    "foot-1157-796.png",
-    "bar-k-25142.png",
-    "bar-x-1157.png",
-    "bar-y-796.png",
-    "bar-x-1140.png",
-    "bar-y-810.png",
-    "slots-5-5.png",
-    "march-1135-812.png",
-    "march-1134-809.png",
-    "march-1128-799.png",
-    "march-1125-789.png",
-    "march-1134-808.png",
-    "timer-014925.png",
-    "timer-014134.png",
-    "timer-014046.png",
-    "timer-014014.png",
-    "timer-153119.png",
-    "daily-288.png",
-    "daily-422.png",
-    "daily-556.png",
-    "daily-690.png",
-    "troops-20952.png",
-    "load-859032.png",
-    "unit-20952.png",
-    "timer-out-000102.png",
-    "foot-kanji-1151-802.png",
-    "foot-kanji-1157-796.png",
-];
-const LABELS: &str = include_str!("glyphs/labels.tsv");
-
 /// The line's top and height, from its tall glyphs (within a quarter of the
 /// tallest), by median. Not the tallest glyph alone: a footer's kanji prefix
 /// stands a little taller than its digits, and measuring the digits against
@@ -535,44 +486,37 @@ fn shapes(img: &RawImage, r: Rect, ink: Ink, level: i32) -> (Vec<Seg>, Vec<Shape
 }
 
 impl Reader {
-    /// The reader built from the compiled-in samples. A sample that does not
-    /// segment to its label's length is skipped with a note on stderr; the
-    /// test refuses it outright.
-    pub fn builtin() -> &'static Reader {
-        static R: OnceLock<Reader> = OnceLock::new();
-        R.get_or_init(|| {
-            let (r, problems) = Reader::from_samples();
-            for p in problems {
-                eprintln!("nautilus-mcp: glyph sample skipped: {p}");
-            }
-            r
-        })
-    }
-
-    fn from_samples() -> (Reader, Vec<String>) {
+    /// The reader built from labelled samples: `labels` is a pack's
+    /// `glyphs/labels.tsv`, and `file` reads one of the crops it names. A
+    /// sample that does not segment to its label's length is left out and
+    /// reported.
+    pub fn from_samples(
+        labels: &str,
+        file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> (Reader, Vec<String>) {
         let mut templates = Vec::new();
         let mut problems = Vec::new();
-        let lines = LABELS
+        let lines = labels
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
         for (source, line) in lines.enumerate() {
             let cols: Vec<&str> = line.split('\t').collect();
-            let [file, ink, text] = cols[..] else {
+            let [name, ink, text] = cols[..] else {
                 problems.push(format!("bad label line: {line}"));
                 continue;
             };
             let Some(ink) = Ink::parse(ink) else {
-                problems.push(format!("{file}: unknown ink {ink}"));
+                problems.push(format!("{name}: unknown ink {ink}"));
                 continue;
             };
-            let Some((_, bytes)) = SAMPLES.iter().find(|(n, _)| *n == file) else {
-                problems.push(format!("{file}: not compiled in (glyphs/samples.rs)"));
+            let Some(bytes) = file(name) else {
+                problems.push(format!("{name}: no such file in glyphs/"));
                 continue;
             };
-            let img = match nautilus_core::image::decode_png(bytes) {
+            let img = match nautilus_core::image::decode_png(&bytes) {
                 Ok(i) => i,
                 Err(e) => {
-                    problems.push(format!("{file}: {e}"));
+                    problems.push(format!("{name}: {e}"));
                     continue;
                 }
             };
@@ -584,7 +528,7 @@ impl Reader {
                     // Required at the measured threshold; a bonus either side.
                     if level == 0 {
                         problems.push(format!(
-                            "{file}: {} glyphs found, label has {}",
+                            "{name}: {} glyphs found, label has {}",
                             sh.len(),
                             chars.len()
                         ));
@@ -676,6 +620,87 @@ impl Reader {
     }
 }
 
+/// How a pack's glyph samples hold up: each must read back as its label
+/// against all the samples, and — the honest test — against the *other*
+/// samples only (leave-one-out), where a digit is either read correctly or
+/// refused as `?`, never read as a different one.
+pub struct SampleCheck {
+    /// Problems: a sample not read back as its label, or a digit misread.
+    pub failures: Vec<String>,
+    /// Leave-one-out: digits read correctly, and refused.
+    pub read: usize,
+    pub refused: usize,
+}
+
+pub fn check_samples(labels: &str, file: &dyn Fn(&str) -> Option<Vec<u8>>) -> SampleCheck {
+    let (all, mut failures) = Reader::from_samples(labels, file);
+    let (mut read, mut refused) = (0, 0);
+    let lines = labels
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    for (source, line) in lines.enumerate() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [name, ink, text] = cols[..] else {
+            continue;
+        };
+        let (Some(ink), Some(bytes)) = (Ink::parse(ink), file(name)) else {
+            continue;
+        };
+        let Ok(img) = nautilus_core::image::decode_png(&bytes) else {
+            continue;
+        };
+        let whole = Rect::new(0, 0, img.width, img.height);
+        let got: String = all
+            .text(&img, whole, ink)
+            .chars()
+            .zip(text.chars())
+            .map(|(g, w)| if w == '_' { '_' } else { g })
+            .collect();
+        if got != text {
+            failures.push(format!("{name}: reads back as {got:?}, labelled {text:?}"));
+        }
+        let others = Reader {
+            templates: all
+                .templates
+                .iter()
+                .filter(|t| t.source != source)
+                .map(|t| Template {
+                    ch: t.ch,
+                    shape: t.shape.clone(),
+                    source: t.source,
+                })
+                .collect(),
+        };
+        let glyphs = others.read(&img, whole, ink);
+        let got: String = glyphs.iter().map(|g| g.ch).collect();
+        if std::env::var("GLYPH_DIST").is_ok() {
+            for (w, g) in text.chars().zip(glyphs.iter()) {
+                println!(
+                    "DIST {name} want {w} got {} d {:.4} second {:.4}",
+                    g.ch, g.dist, g.second
+                );
+            }
+        }
+        for (w, g) in text.chars().zip(got.chars()) {
+            if !w.is_ascii_digit() {
+                continue;
+            }
+            match g {
+                '?' => refused += 1,
+                g if g == w => read += 1,
+                g => failures.push(format!(
+                    "{name}: without its own templates, {w} read as {g} (want {text}, got {got})"
+                )),
+            }
+        }
+    }
+    SampleCheck {
+        failures,
+        read,
+        refused,
+    }
+}
+
 /// `X:<digits>Y:<digits>` anywhere in `s`.
 pub fn parse_xy(s: &str) -> Option<(u32, u32)> {
     let xi = s.find("X:")?;
@@ -710,85 +735,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_sample_segments_and_reads_back_as_its_label() {
-        let (reader, problems) = Reader::from_samples();
-        assert!(problems.is_empty(), "{problems:?}");
-        for line in LABELS
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-        {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let (file, ink, text) = (cols[0], Ink::parse(cols[1]).unwrap(), cols[2]);
-            let bytes = SAMPLES.iter().find(|(n, _)| *n == file).unwrap().1;
-            let img = nautilus_core::image::decode_png(bytes).unwrap();
-            let got = reader.text(&img, Rect::new(0, 0, img.width, img.height), ink);
-            let got: String = got
-                .chars()
-                .zip(text.chars())
-                .map(|(g, w)| if w == '_' { '_' } else { g })
-                .collect();
-            assert_eq!(got, text, "{file}");
-        }
-    }
-
-    /// Leave-one-out: each sample read with templates from the *other*
-    /// samples only — reading a sample back against itself always succeeds,
-    /// so this is the honest test. It asserts the property the callers rely
-    /// on: a glyph is either read correctly or refused as `?`, and never read
-    /// as a *different* digit. A digit drawn in one sample only is refused
-    /// here, which is the reader working as intended.
-    #[test]
-    fn without_its_own_templates_a_sample_is_refused_never_misread() {
-        let lines: Vec<&str> = LABELS
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-            .collect();
-        let (all, _) = Reader::from_samples();
-        let (mut wrong, mut read, mut refused) = (Vec::new(), 0, 0);
-        for (source, line) in lines.iter().enumerate() {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let (file, ink, text) = (cols[0], Ink::parse(cols[1]).unwrap(), cols[2]);
-            let others = Reader {
-                templates: all
-                    .templates
-                    .iter()
-                    .filter(|t| t.source != source)
-                    .map(|t| Template {
-                        ch: t.ch,
-                        shape: t.shape.clone(),
-                        source: t.source,
-                    })
-                    .collect(),
-            };
-            let bytes = SAMPLES.iter().find(|(n, _)| *n == file).unwrap().1;
-            let img = nautilus_core::image::decode_png(bytes).unwrap();
-            let glyphs = others.read(&img, Rect::new(0, 0, img.width, img.height), ink);
-            let got: String = glyphs.iter().map(|g| g.ch).collect();
-            if std::env::var("GLYPH_DIST").is_ok() {
-                for (w, g) in text.chars().zip(glyphs.iter()) {
-                    println!(
-                        "DIST {} want {w} got {} d {:.4} second {:.4}",
-                        file, g.ch, g.dist, g.second
-                    );
-                }
-            }
-            for (w, g) in text.chars().zip(got.chars()) {
-                if !w.is_ascii_digit() {
-                    continue;
-                }
-                match g {
-                    '?' => refused += 1,
-                    g if g == w => read += 1,
-                    g => wrong.push(format!("{file}: {w} read as {g} (want {text}, got {got})")),
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
-        // Most digits must still be read, or the test passes by refusing everything.
-        assert!(read > refused * 5, "read {read}, refused {refused}");
-    }
-
-    #[test]
     fn coordinates_parse_only_when_whole() {
         assert_eq!(parse_xy("??X:1140Y:811"), Some((1140, 811)));
         assert_eq!(parse_xy("K:SoS3-5142X:1131Y:806"), Some((1131, 806)));
@@ -813,7 +759,11 @@ mod debug {
             let img = nautilus_core::image::decode_png(&std::fs::read(parts[0]).unwrap()).unwrap();
             let n: Vec<u32> = parts[1].split(',').map(|v| v.parse().unwrap()).collect();
             let ink = Ink::parse(parts[2]).unwrap();
-            let g = Reader::builtin().read(&img, Rect::new(n[0], n[1], n[2], n[3]), ink);
+            let g = crate::run::pack::builtin("cod")
+                .unwrap()
+                .reader()
+                .unwrap()
+                .read(&img, Rect::new(n[0], n[1], n[2], n[3]), ink);
             let text: String = g.iter().map(|g| g.ch).collect();
             let worst = g.iter().map(|g| g.dist).fold(0.0, f32::max);
             println!("{item} => {text:?} ({} glyphs, worst {worst:.3})", g.len());

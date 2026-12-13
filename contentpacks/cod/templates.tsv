@@ -1,4 +1,4 @@
-# name	file	area x1,y1,x2,y2 (reference px)	min score	[scales]
+# name	file (under templates/)	area x1,y1,x2,y2 (reference px)	min score	[scales]
 recall	recall.png	470,60,580,740	0.8
 march-toggle	march-toggle.png	1280,240,1336,440	0.8
 back-arrow	back-arrow.png	0,4,52,66	0.8

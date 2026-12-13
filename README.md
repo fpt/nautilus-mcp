@@ -65,6 +65,17 @@ exact coordinates), `cod.marches`, `cod.gather X Y`, `cod.rally`, `cod.return`, 
 `cod.inventory`, `cod.close` — for clients that cannot reliably plan and check a
 dozen taps themselves.
 
+**Content packs.** What a game looks like — its buttons, titles and font, as
+pictures cut from real screenshots — is a content pack in `contentpacks/`, not
+code; `cod` is the first. Every pack there is compiled in, and one in
+`~/.config/nautilus/contentpacks/` (or `$NAUTILUS_PACKS`) is read at run time.
+The `pack.*` commands use any pack with no game code at all: `pack.screen`
+(which screen is showing), `pack.find` (where its templates are), `pack.tap`
+(press one and check what came of it), and `pack.check` (offline: every
+template and test case). The `new-contentpack` skill
+(`.claude/skills/new-contentpack/`) builds a pack from a test play — see
+[`contentpacks/README.md`](contentpacks/README.md).
+
 **The tool list describes this machine.** A Mac without Apple Intelligence does
 not advertise `ask_local_model`; with no device attached the `android_` tools are
 absent entirely. A tool that is present is one that works.

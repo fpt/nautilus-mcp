@@ -946,7 +946,7 @@ checking **every step against a fresh screenshot** before the next.
 | `cod.return <row \| X Y \| all>` | recall a march; confirmed by its recall button disappearing |
 | `cod.inventory [tab=]` | open the bag, optionally a tab; screenshot |
 | `cod.daily` | daily challenges: each row's progress and button |
-| `cod.close` | back to the map: panels, the march panel, back-arrow dialogs, promotions |
+| `cod.close` | back to the map: panels, the march panel, back-arrow dialogs, promotions, the city |
 
 ### Why commands, and why here
 
@@ -1008,9 +1008,32 @@ the map, because a dialog can leave the map's corner button visible, dimmed,
 behind it. `march_list` is `none` when no march is out — the game draws no
 list then — which is different from `closed`.
 
+Two screens say more than their name:
+
+```json
+{"screen": "city", "selected": {"building": "infantry_barracks", "info_at": [0.448, 0.77]}}
+{"screen": "dialog", "dialog": "items", "tab": "resources", "title": "資源"}
+```
+
+- **City.** A tapped building is ringed with round buttons, the info button
+  (a blue scroll) always leftmost, and its name drawn above them. The ring is
+  found by that button; the name by a masked label template in a narrow band
+  beside it (its top is 33-35 px above the button's centre on every ring
+  measured). A ring whose name is not learned is `"unknown"` — something is
+  selected, and it is not guessed — and `null` means nothing is.
+- **Dialogs** are named by their title, the white text after the back arrow.
+  The item bag's title is the name of the tab showing, so the tab comes free;
+  the quest dialog's second side tab is titled タイタンの遺産 and holds the
+  daily challenges (`tab: "challenges"`). An unlearned title is
+  `"dialog": null`, still with `close_with`.
+
+`cod.close` leaves the city by its map button, so "back to the map" holds from
+there too; commands that need the map still refuse to start in the city rather
+than leaving it themselves.
+
 ### Finding known pictures: a template matcher, not OpenCV
 
-`run/matcher.rs` (~300 lines, no dependency beyond `png`) finds a picture cut
+`run/matcher.rs` (~450 lines, no dependency beyond `png`) finds a picture cut
 from a real screenshot — an icon, or a button's label — inside a stated area.
 The game draws its UI at one size and every screenshot is resampled to the
 reference size, so plain template matching is enough: no scales, rotation or
@@ -1036,12 +1059,22 @@ The icons replaced hand-tuned pixel rules that each took a measuring session
 (the toggle took three tries); measured over ~60 saved screens the template
 and the rule agreed everywhere, with the next-best place at 0.17-0.59.
 
+**One thing in the game is not drawn at one size**: a city building's ring
+pops in with a bounce, and the city's zoom is the player's. A fifth column in
+`templates.tsv` lists the scales to look at (`ring-info` uses 0.85-1.16), each
+a resized copy of the template searched the same way. Building names are not
+given scales, deliberately: they are fixed-size UI, scoring exactly 1.00 at
+scale 1 on every shot, and text does not survive a 3% misfit — a name caught
+mid-bounce (ring and label both ~5% large) scored 0.88-0.92 and is reported
+as `unknown`, which is the honest answer for that frame.
+
 Adding one: cut it from a screenshot (alpha 0 where it should be ignored),
-add a line to `templates/templates.tsv` (name, file, area, score) and the file
+add a line to `templates/templates.tsv` (name, file, area, score, [scales]) and the file
 to `FILES`, and crops of real screens to `templates/cases/` with `yes`/`no`
 per template. `COD_TEMPLATES=1 NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens
 -- --ignored --nocapture` prints every template's best score on every
-screenshot; `COD_UI=1` prints `ui_status`.
+screenshot (`COD_TEMPLATES=ring-info,bld-market` names the ones to print);
+`COD_UI=1` prints `ui_status` and how long it took.
 
 ### Reading digits without OCR
 

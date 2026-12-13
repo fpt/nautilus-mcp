@@ -167,6 +167,13 @@ pub struct Template {
     pub area: Rect,
     /// The score a match must reach.
     pub min_score: f32,
+    /// The picture at each size it is looked for at: one, unless the thing
+    /// is drawn at a zoom the caller cannot set (a city building's ring).
+    sizes: Vec<Sized>,
+}
+
+/// A template at one scale.
+struct Sized {
     w: u32,
     h: u32,
     /// The reduction the first pass looks at.
@@ -175,33 +182,23 @@ pub struct Template {
     coarse: Pattern,
 }
 
-/// Where a template was found, in screen pixels. The scores are for
-/// diagnosing a match (the tests, the screenshot harness); callers use `rect`.
-#[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub struct Match {
-    pub rect: Rect,
-    pub score: f32,
-    /// The best score anywhere else in the area (not overlapping this one).
-    pub runner_up: f32,
-}
-
-impl Template {
-    pub fn from_png(
-        name: &str,
-        bytes: &[u8],
-        area: Rect,
-        min_score: f32,
-    ) -> Result<Template, String> {
-        let img = nautilus_core::image::decode_png(bytes).map_err(|e| format!("{name}: {e}"))?;
+impl Sized {
+    fn new(name: &str, img: &RawImage, scale: f32) -> Result<Sized, String> {
+        let img = if (scale - 1.0).abs() < 1e-3 {
+            RawImage {
+                width: img.width,
+                height: img.height,
+                rgba: img.rgba.clone(),
+            }
+        } else {
+            resize(img, scale)
+        };
         // Small templates are reduced less: a 20 px icon at a quarter is 5 px
         // of mush.
         let factor = (img.width.min(img.height) / 12).clamp(1, 4);
         let full = Pattern::new(&img, 1).ok_or(format!("{name}: too flat to match"))?;
         let coarse = Pattern::new(&img, factor).ok_or(format!("{name}: too flat when reduced"))?;
-        Ok(Template {
-            area,
-            min_score,
+        Ok(Sized {
             w: img.width,
             h: img.height,
             factor,
@@ -210,15 +207,12 @@ impl Template {
         })
     }
 
-    /// Up to `max` places scoring at least `floor`, best first, overlaps
-    /// removed.
-    fn places(&self, img: &RawImage, area: Rect, floor: f32, max: usize) -> Vec<(Rect, f32)> {
-        let area = area.clip(img);
-        if area.w() < self.w || area.h() < self.h {
+    /// The best few places at this size.
+    fn places(&self, plane: &Plane, area: Rect, max: usize) -> Vec<(Rect, f32)> {
+        if plane.w < self.w || plane.h < self.h {
             return vec![];
         }
         let f = self.factor;
-        let plane = Plane::of(img, area);
         let small = plane.reduce(f);
         // Pass 1: everywhere, reduced.
         let mut cands = Vec::new();
@@ -257,7 +251,7 @@ impl Template {
                     {
                         continue;
                     }
-                    let s = self.full.score(&plane, x as u32, y as u32);
+                    let s = self.full.score(plane, x as u32, y as u32);
                     if s > best {
                         best = s;
                         at = (x as u32, y as u32);
@@ -275,14 +269,87 @@ impl Template {
             );
             found.push((r, best));
         }
-        found.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut kept: Vec<(Rect, f32)> = Vec::new();
-        for (r, s) in found {
-            if kept.iter().all(|(k, _)| !overlaps(k, &r)) {
-                kept.push((r, s));
+        found
+    }
+}
+
+/// Bilinear resize of RGBA, alpha included.
+fn resize(img: &RawImage, scale: f32) -> RawImage {
+    let w = ((img.width as f32 * scale).round() as u32).max(1);
+    let h = ((img.height as f32 * scale).round() as u32).max(1);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let at = |x: u32, y: u32, c: usize| img.rgba[((y * img.width + x) * 4) as usize + c] as f32;
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) / scale - 0.5).clamp(0.0, (img.height - 1) as f32);
+        let (y0, ty) = (fy.floor() as u32, fy - fy.floor());
+        let y1 = (y0 + 1).min(img.height - 1);
+        for x in 0..w {
+            let fx = ((x as f32 + 0.5) / scale - 0.5).clamp(0.0, (img.width - 1) as f32);
+            let (x0, tx) = (fx.floor() as u32, fx - fx.floor());
+            let x1 = (x0 + 1).min(img.width - 1);
+            for c in 0..4 {
+                let top = at(x0, y0, c) * (1.0 - tx) + at(x1, y0, c) * tx;
+                let bot = at(x0, y1, c) * (1.0 - tx) + at(x1, y1, c) * tx;
+                rgba.push((top * (1.0 - ty) + bot * ty).round() as u8);
             }
         }
-        kept.retain(|(_, s)| *s >= floor);
+    }
+    RawImage {
+        width: w,
+        height: h,
+        rgba,
+    }
+}
+
+/// Where a template was found, in screen pixels. The scores are for
+/// diagnosing a match (the tests, the screenshot harness); callers use `rect`.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Match {
+    pub rect: Rect,
+    pub score: f32,
+    /// The best score anywhere else in the area (not overlapping this one).
+    pub runner_up: f32,
+}
+
+impl Template {
+    pub fn from_png(
+        name: &str,
+        bytes: &[u8],
+        area: Rect,
+        min_score: f32,
+        scales: &[f32],
+    ) -> Result<Template, String> {
+        let img = nautilus_core::image::decode_png(bytes).map_err(|e| format!("{name}: {e}"))?;
+        let sizes = scales
+            .iter()
+            .map(|&k| Sized::new(name, &img, k))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Template {
+            area,
+            min_score,
+            sizes,
+        })
+    }
+
+    /// Up to `max` places scoring at least `floor`, best first, overlaps
+    /// removed.
+    fn places(&self, img: &RawImage, area: Rect, floor: f32, max: usize) -> Vec<(Rect, f32)> {
+        let area = area.clip(img);
+        let plane = Plane::of(img, area);
+        let mut found: Vec<(Rect, f32)> = Vec::new();
+        for size in &self.sizes {
+            found.extend(size.places(&plane, area, max));
+        }
+        // The same thing at two neighbouring scales overlaps itself: one place.
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut kept: Vec<(Rect, f32)> = Vec::new();
+        for p in found {
+            if kept.iter().all(|k| !overlaps(&k.0, &p.0)) {
+                kept.push(p);
+            }
+        }
+        kept.retain(|p| p.1 >= floor);
         kept.truncate(max);
         kept
     }
@@ -339,6 +406,23 @@ const FILES: &[(&str, &[u8])] = templates![
     "title-march-panel.png",
     "btn-to-city.png",
     "btn-to-map.png",
+    "ring-info.png",
+    "bld-hall-of-order.png",
+    "bld-infantry-barracks.png",
+    "bld-cavalry-barracks.png",
+    "bld-monastery.png",
+    "bld-siege-workshop.png",
+    "bld-alliance-center.png",
+    "bld-market.png",
+    "bld-hospital.png",
+    "title-quest.png",
+    "title-titans-legacy.png",
+    "title-items-artifacts.png",
+    "title-items-resources.png",
+    "title-items-speedups.png",
+    "title-items-buffs.png",
+    "title-items-other.png",
+    "title-items-pets.png",
 ];
 
 fn load() -> (HashMap<String, Template>, Vec<String>) {
@@ -349,8 +433,22 @@ fn load() -> (HashMap<String, Template>, Vec<String>) {
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
     {
         let cols: Vec<&str> = line.split('\t').collect();
-        let [name, file, area, score] = cols[..] else {
-            problems.push(format!("bad line: {line}"));
+        // An optional fifth column lists the scales to look at, e.g.
+        // "0.9,1,1.1"; without it, the template's own size only.
+        let (name, file, area, score, scales) = match cols[..] {
+            [n, f, a, s] => (n, f, a, s, "1"),
+            [n, f, a, s, k] => (n, f, a, s, k),
+            _ => {
+                problems.push(format!("bad line: {line}"));
+                continue;
+            }
+        };
+        let Ok(scales) = scales
+            .split(',')
+            .map(|k| k.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            problems.push(format!("{name}: bad scales"));
             continue;
         };
         let Some((_, bytes)) = FILES.iter().find(|(f, _)| *f == file) else {
@@ -365,7 +463,7 @@ fn load() -> (HashMap<String, Template>, Vec<String>) {
             problems.push(format!("{name}: bad area or score"));
             continue;
         };
-        match Template::from_png(name, bytes, Rect::new(x1, y1, x2, y2), score) {
+        match Template::from_png(name, bytes, Rect::new(x1, y1, x2, y2), score, &scales) {
             Ok(t) => {
                 out.insert(name.to_string(), t);
             }
@@ -429,6 +527,15 @@ mod tests {
         "back-none-marches.png",
         "back-none-select.png",
         "back-none-march-panel.png",
+        "city-ring-monastery.png",
+        "city-ring-hospital.png",
+        "city-ring-unlearned.png",
+        "city-no-ring.png",
+        "title-quests.png",
+        "title-challenges.png",
+        "title-bag-resources.png",
+        "title-bag-speedups.png",
+        "title-bag-pets.png",
         "gather-panel.png",
         "empty-panel.png",
         "select-card.png",

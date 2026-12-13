@@ -19,6 +19,7 @@
 //! knows any game exists.
 
 mod cod;
+pub mod matcher;
 pub mod vision;
 
 use std::fmt::Write as _;
@@ -141,6 +142,10 @@ pub struct Command {
     /// The rest, for `help <command>`.
     pub details: &'static str,
     pub run: fn(&mut Session, &Line) -> Result<Outcome>,
+    /// Reads the app's UI state off a screenshot. When present, every result
+    /// of the command — success or failure — ends with it as `"ui"`, so the
+    /// caller always knows where the command left the screen.
+    pub ui: Option<fn(&Shot) -> Value>,
 }
 
 fn commands() -> Vec<&'static Command> {
@@ -174,6 +179,9 @@ pub struct Session<'a> {
     /// Commands give up rather than run past this; a client's own tool-call
     /// timeout would otherwise end it with nothing reported at all.
     pub budget: Duration,
+    /// The last screenshot, while no action has happened since: the final
+    /// UI state is read from it instead of taking another.
+    fresh: Option<Shot>,
 }
 
 impl<'a> Session<'a> {
@@ -185,6 +193,7 @@ impl<'a> Session<'a> {
             started: Instant::now(),
             native: None,
             budget: Duration::from_secs(150),
+            fresh: None,
         }
     }
 
@@ -234,23 +243,46 @@ impl<'a> Session<'a> {
         } else {
             resample(&img, REF_W, REF_H)
         };
+        self.fresh = Some(Shot {
+            img: RawImage {
+                width: img.width,
+                height: img.height,
+                rgba: img.rgba.clone(),
+            },
+            png: String::new(),
+        });
         Ok(Shot { img, png })
     }
 
     /// Tap at a point in reference pixels.
     pub fn tap(&mut self, x: u32, y: u32, what: &str) -> Result<()> {
         self.step(format!("tap {what} ({x},{y})"));
+        self.fresh = None;
         let (nx, ny) = (x as f64 / REF_W as f64, y as f64 / REF_H as f64);
         self.tool("android_tap", json!({ "x": nx, "y": ny }))?;
         Ok(())
     }
 
     pub fn sleep(&mut self, secs: f32) {
+        self.fresh = None;
         std::thread::sleep(Duration::from_secs_f32(secs));
     }
 
     /// A failure carrying the current screen, downscaled by half: what the
     /// caller needs to see is the layout, not the pixels.
+    /// The UI state now, for the end of a command: from the last screenshot
+    /// if nothing has happened since, else from a new one.
+    pub fn final_ui(&mut self, read: fn(&Shot) -> Value) -> Value {
+        let shot = match self.fresh.take() {
+            Some(s) => Ok(s),
+            None => self.observe(),
+        };
+        match shot {
+            Ok(s) => read(&s),
+            Err(f) => json!({ "screen": "unknown", "error": f.message }),
+        }
+    }
+
     pub fn fail(&mut self, message: impl Into<String>) -> Failure {
         let shot = self.observe().ok().map(|s| half(&s.img));
         Failure {
@@ -419,10 +451,15 @@ pub fn run(dev: &mut dyn Device, args: &Map<String, Value>) -> Value {
     };
     let device = line.opt("device").map(String::from);
     let mut session = Session::new(dev, device);
-    match (cmd.run)(&mut session, &line) {
+    let result = (cmd.run)(&mut session, &line);
+    let ui = cmd.ui.map(|read| session.final_ui(read));
+    match result {
         Ok(out) => {
             let mut data = out.data;
             if let Some(o) = data.as_object_mut() {
+                if let Some(ui) = ui {
+                    o.entry("ui").or_insert(ui);
+                }
                 o.insert("command".into(), Value::String(text.to_string()));
                 let took = (session.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                 o.insert("took_s".into(), json!(took));
@@ -437,11 +474,13 @@ pub fn run(dev: &mut dyn Device, args: &Map<String, Value>) -> Value {
             }
             json!({ "content": content, "isError": false })
         }
-        Err(f) => error(
-            &format!("{} failed: {}", line.name, f.message),
-            f.shot,
-            &session.steps,
-        ),
+        Err(f) => {
+            let mut message = format!("{} failed: {}", line.name, f.message);
+            if let Some(ui) = ui {
+                message.push_str(&format!("\n\nui: {ui}"));
+            }
+            error(&message, f.shot, &session.steps)
+        }
     }
 }
 

@@ -263,6 +263,7 @@ project's own commands through it.
 | `proxy/search.rs`, `proxy/wrapper.rs` | tool search; wrapper tools |
 | `run/mod.rs` | `nautilus_run`: command lines, the session (tap, observe, steps, budget), help |
 | `run/vision.rs`, `run/glyphs/` | pixel helpers, and the digit reader with its labelled samples |
+| `run/matcher.rs`, `run/templates/` | template matching: known pictures (icons, button labels) and where to look for them |
 | `run/cod.rs` | the Call of Dragons commands — the only file that knows the game |
 
 ### One config, and it is nautilus's
@@ -936,7 +937,7 @@ checking **every step against a fresh screenshot** before the next.
 
 | command | |
 |---|---|
-| `cod.state` | map (with the camera's exact X/Y, and any panel open) or covered |
+| `cod.ui_status` | the UI state as JSON: screen (map, city, march panel, a dialog, ...), exact X/Y, open tile panel, march list. Every other command ends with the same, as `"ui"` (`cod.state` is an alias) |
 | `cod.goto X Y` | the game's go-to box: types, checks what it typed, confirms the readout |
 | `cod.inspect [X Y]` | tap a tile's object, read its panel: kind, exact X/Y, buttons, a crop |
 | `cod.explore [radius=] [max=]` | every badge in view (and neighbouring views): kind and exact X/Y |
@@ -977,6 +978,7 @@ The obvious alternatives were tried on the device and do not work:
 | | |
 |---|---|
 | `input keyevent DPAD_*`, WASD, gamepad source, `--longpress` | the camera does not move |
+| a real keyboard attached to the device | only Esc does anything, and it is BACK: it closes the open panel, or with none open asks to quit the game — so it is no safer than BACK and nothing sends it |
 | mouse wheel / pinch | Android 11's `input` has neither; the Retroid's virtual mouse has no wheel axis |
 | drag | works, but coarsely (a 300 px drag moved the camera 2 tiles) and inexactly; the readout then has to be read to know where it went |
 
@@ -987,6 +989,59 @@ tapped, and the Y keypad opens 120 px right of the X one. A go-to costs about
 20 s, almost all of it the device: a tap is ~0.65 s (`input` starts a JVM) and a
 screenshot ~1.0 s (PNG encoding on the device), and it checks itself at every
 step.
+
+### Every result says where it left the screen
+
+A command's result — success **and** failure — ends with `"ui"`: the same
+structured state `cod.ui_status` returns, read from the command's last
+screenshot when nothing was tapped after it, else from a new one. An agent
+should not have to observe again to know whether the dialog it opened is still
+open, or whether a failed command left a panel over the map.
+
+```json
+"ui": {"screen": "map", "x": 1117, "y": 790, "tile_panel": null, "march_list": "closed"}
+```
+
+`screen` is map, city, march_panel, march_compose, march_select,
+alliance_gatherers, promotion, dialog or unknown; overlays are tested before
+the map, because a dialog can leave the map's corner button visible, dimmed,
+behind it. `march_list` is `none` when no march is out — the game draws no
+list then — which is different from `closed`.
+
+### Finding known pictures: a template matcher, not OpenCV
+
+`run/matcher.rs` (~300 lines, no dependency beyond `png`) finds a picture cut
+from a real screenshot — an icon, or a button's label — inside a stated area.
+The game draws its UI at one size and every screenshot is resampled to the
+reference size, so plain template matching is enough: no scales, rotation or
+keypoints.
+
+- **Score:** normalised cross-correlation with the three channels taken as one
+  vector — a dimmed screen barely moves it, colour still counts.
+- **Transparent pixels are ignored**, so an icon over the moving map is
+  compared on the icon alone (the recall button is masked to its circle).
+- **Refuses rather than guesses:** the best place must reach the template's
+  score and beat the best place elsewhere by 0.1.
+- A reduced copy is searched first, then a few peaks refined at full size:
+  ~100 ms for six templates over a whole screen.
+
+**Labels are masked to the text plus a 2 px rim**, and are only searched
+inside the button already found by colour. Unmasked, the button's own
+gradient dominated: 採集 scored 0.95 on the 派遣 button. Masked, any short dark
+word still scores 0.81-0.88 across a whole screen, against 0.98-1.0 for the
+real one inside its button — so labels confirm a button, they do not find one
+(threshold 0.94).
+
+The icons replaced hand-tuned pixel rules that each took a measuring session
+(the toggle took three tries); measured over ~60 saved screens the template
+and the rule agreed everywhere, with the next-best place at 0.17-0.59.
+
+Adding one: cut it from a screenshot (alpha 0 where it should be ignored),
+add a line to `templates/templates.tsv` (name, file, area, score) and the file
+to `FILES`, and crops of real screens to `templates/cases/` with `yes`/`no`
+per template. `COD_TEMPLATES=1 NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens
+-- --ignored --nocapture` prints every template's best score on every
+screenshot; `COD_UI=1` prints `ui_status`.
 
 ### Reading digits without OCR
 
@@ -1037,15 +1092,24 @@ be run through every detector with
   remembered. A row's state is its tint plus its button: green gathering,
   blue with the gold recall button marching out, blue without it returning
   (and a returning row's X/Y is the city's). Recall asks no confirmation.
+- **An alliance building is different.** It has a name banner instead of a
+  level badge, its sprite sits off-centre, and the bare ground of its own tile
+  reports the same X/Y — so `find_panel` keeps looking past an empty panel.
+  Its 採集 opens a list of its gatherers first, with a タップして加入 (join)
+  row, then the usual march-select view.
+- **The march panel's slot counter is too faint to rely on.** "4/5" in light
+  grey reads as two glyphs, not three. The panel is recognised by its 部隊管理
+  title (a template), and the count falls back to the rows read.
 - **Gathering is 採集 → 部隊作成 → 進軍.** 採集 zooms the map out into a
   march-select view whose card offers 部隊作成; the composition screen comes
   pre-filled with the game's default heroes and troops. `cod.gather` sends that
   default, refusing only an empty one.
 - **Taps do not always take.** アイテム needed three taps once and one the next
   time; every opener retries and checks.
-- **Never BACK.** It asks to quit the game. `cod.close` uses the dialog's own
-  back arrow, a promotion's X (found by shape: its dark pixels lie on the
-  diagonals), or a tap on the map away from a panel.
+- **Never BACK, nor Esc — the game treats them alike.** With nothing open
+  either asks to quit the game. `cod.close` uses the dialog's own back arrow,
+  a promotion's X (found by shape: its dark pixels lie on the diagonals), or
+  a tap on the map away from a panel.
 
 Measured on the Retroid Pocket 3+ (1336x752), the only screen these were
 written against; another size is resampled to it, untested.

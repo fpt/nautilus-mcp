@@ -16,10 +16,14 @@
 //! frame store's staleness rules still hold.
 //!
 //! App knowledge lives in its own module (`cod.rs`), and nothing outside it
-//! knows any game exists.
+//! knows any game exists. What an app *looks like* is a content pack
+//! (`pack.rs`, `contentpacks/`): the `pack.*` commands (`pack_cmd.rs`) find
+//! any pack's templates on the screen with no app code at all.
 
 mod cod;
 pub mod matcher;
+pub mod pack;
+mod pack_cmd;
 pub mod vision;
 
 use std::fmt::Write as _;
@@ -149,7 +153,7 @@ pub struct Command {
 }
 
 fn commands() -> Vec<&'static Command> {
-    cod::COMMANDS.iter().collect()
+    cod::COMMANDS.iter().chain(pack_cmd::COMMANDS).collect()
 }
 
 /// A screenshot, decoded, in the coordinate space commands are written in.
@@ -228,6 +232,12 @@ impl<'a> Session<'a> {
     }
 
     pub fn observe(&mut self) -> Result<Shot> {
+        self.observe_at(REF_W, REF_H)
+    }
+
+    /// A screenshot resampled to `w` x `h`: a content pack's reference
+    /// screen, which need not be this module's.
+    pub fn observe_at(&mut self, w: u32, h: u32) -> Result<Shot> {
         let v = self.tool("android_observe", json!({}))?;
         let png = v["content"]
             .as_array()
@@ -238,10 +248,10 @@ impl<'a> Session<'a> {
         let img = nautilus_core::image::decode_png_base64(&png)
             .map_err(|e| Failure::from(format!("screenshot: {e}")))?;
         self.native = Some((img.width, img.height));
-        let img = if (img.width, img.height) == (REF_W, REF_H) {
+        let img = if (img.width, img.height) == (w, h) {
             img
         } else {
-            resample(&img, REF_W, REF_H)
+            resample(&img, w, h)
         };
         self.fresh = Some(Shot {
             img: RawImage {
@@ -256,9 +266,14 @@ impl<'a> Session<'a> {
 
     /// Tap at a point in reference pixels.
     pub fn tap(&mut self, x: u32, y: u32, what: &str) -> Result<()> {
+        self.tap_on(x, y, (REF_W, REF_H), what)
+    }
+
+    /// Tap at a point in the pixels of a `screen`-sized reference.
+    pub fn tap_on(&mut self, x: u32, y: u32, screen: (u32, u32), what: &str) -> Result<()> {
         self.step(format!("tap {what} ({x},{y})"));
         self.fresh = None;
-        let (nx, ny) = (x as f64 / REF_W as f64, y as f64 / REF_H as f64);
+        let (nx, ny) = (x as f64 / screen.0 as f64, y as f64 / screen.1 as f64);
         self.tool("android_tap", json!({ "x": nx, "y": ny }))?;
         Ok(())
     }

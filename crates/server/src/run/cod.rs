@@ -15,14 +15,39 @@
 //! - **A button in a tile panel's first slot.** On an empty tile that is 移転,
 //!   which relocates the city. Commands read panels; the only panel button
 //!   any of them presses is one it has identified by colour and position.
+//!
+//! What the game looks like — its templates and its font — is the `cod`
+//! content pack (`contentpacks/cod/`), compiled in; this file is what to do
+//! with it.
 
 use serde_json::{json, Value};
 
-use super::matcher::template;
+use super::matcher::Template;
+use super::pack;
 use super::vision::{
     blobs, fraction, lum, mean_lum, parse_number, parse_xy, sat, Ink, Reader, Rect,
 };
 use super::{crop, half, png, stack, Command, Failure, Line, Outcome, Result, Session, Shot};
+
+/// The built-in `cod` content pack.
+fn cod_pack() -> &'static pack::Pack {
+    pack::builtin("cod").expect("the cod content pack is compiled in (contentpacks/cod)")
+}
+
+/// A template of the cod pack. A name the pack lacks is a programming error;
+/// the pack's tests load every one.
+fn template(name: &str) -> &'static Template {
+    cod_pack()
+        .template(name)
+        .unwrap_or_else(|| panic!("no template named {name} in the cod pack"))
+}
+
+/// The digit reader, from the cod pack's glyph samples.
+fn reader() -> &'static Reader {
+    cod_pack()
+        .reader()
+        .expect("the cod pack has glyphs/labels.tsv")
+}
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -255,7 +280,7 @@ const ALLIANCE_WAR: (u32, u32) = (605, 470);
 
 /// The camera's coordinates, if the readout is on screen and legible.
 fn readout(s: &Shot) -> Option<(u32, u32)> {
-    parse_xy(&Reader::builtin().text(&s.img, READOUT, Ink::Light))
+    parse_xy(&reader().text(&s.img, READOUT, Ink::Light))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -379,7 +404,7 @@ fn footer_xy(img: &nautilus_core::RawImage, cx: u32, y2: u32) -> Option<(u32, u3
                 cx + half_w,
                 y2 + bottom,
             );
-            if let Some(xy) = parse_xy(&Reader::builtin().text(img, r, Ink::Dark)) {
+            if let Some(xy) = parse_xy(&reader().text(img, r, Ink::Dark)) {
                 return Some(xy);
             }
         }
@@ -550,7 +575,7 @@ fn box_open(s: &Shot) -> bool {
     // always filled in with the kingdom number.
     mean_lum(&s.img, BOX_X) < 110.0
         && mean_lum(&s.img, BOX_Y) < 110.0
-        && Reader::builtin()
+        && reader()
             .text(&s.img, BOX_K, Ink::Light)
             .chars()
             .filter(|c| c.is_ascii_digit())
@@ -559,7 +584,7 @@ fn box_open(s: &Shot) -> bool {
 }
 
 fn field_value(s: &Shot, field: Rect) -> String {
-    Reader::builtin().text(&s.img, field, Ink::Light)
+    reader().text(&s.img, field, Ink::Light)
 }
 
 /// Type `value` into one go-to field and confirm that the field shows it.
@@ -1274,7 +1299,7 @@ fn reach_compose(sess: &mut Session, after: &str) -> Result<Shot> {
 /// heroes and troops), refusing an empty march, and wait for the map.
 /// Returns the troops, the load, and a half-size image of the composition.
 fn send_default_march(sess: &mut Session, s: &Shot) -> Result<(Option<u64>, Option<u64>, String)> {
-    let reader = Reader::builtin();
+    let reader = reader();
     let troops = reader
         .text(&s.img, MARCH_TROOPS, Ink::Dark)
         .split_once('/')
@@ -1487,7 +1512,7 @@ fn march_panel_open(s: &Shot) -> bool {
 }
 
 fn parse_slots(s: &Shot) -> Option<(u32, u32)> {
-    let t = Reader::builtin().text(&s.img, MARCH_SLOTS, Ink::Dark);
+    let t = reader().text(&s.img, MARCH_SLOTS, Ink::Dark);
     let (a, b) = t.split_once('/')?;
     Some((a.parse().ok()?, b.parse().ok()?))
 }
@@ -1565,7 +1590,7 @@ fn close_march_panel(sess: &mut Session) -> Result<bool> {
 }
 
 fn march_rows(s: &Shot) -> Vec<MarchRow> {
-    let reader = Reader::builtin();
+    let reader = reader();
     let mut rows = Vec::new();
     // Up to five rows show without scrolling, whatever the counter says.
     for i in 0..5 {
@@ -1849,7 +1874,7 @@ fn daily(sess: &mut Session, _: &Line) -> Result<Outcome> {
     if mean_lum(&s.img, Rect::new(400, 200, 560, 230)) > 90.0 {
         return Err(sess.fail("the daily challenge list (デイリー挑戦) is not showing"));
     }
-    let reader = Reader::builtin();
+    let reader = reader();
     let mut rows = Vec::new();
     for i in 0..4u32 {
         let y = DAILY_ROW0_Y + i * DAILY_ROW_PITCH;

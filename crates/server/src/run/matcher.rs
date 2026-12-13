@@ -5,8 +5,9 @@
 //! to the reference size before anything looks at it, so a button is the same
 //! pixels every time it appears. That makes plain template matching enough —
 //! no scales, no rotation, no keypoints, no OpenCV. A template is a PNG cut
-//! from a real screenshot (`templates/`), with an area to look in and a score
-//! it must reach (`templates.tsv`).
+//! from a real screenshot, with an area to look in and a score it must reach;
+//! which ones exist, and for which app, is a content pack's business
+//! (`pack.rs`, `contentpacks/`), not this file's.
 //!
 //! **The score** is normalised cross-correlation over the template's pixels
 //! with the three channels taken together as one vector: brightness and
@@ -23,9 +24,6 @@
 //! Speed comes from looking at a reduced copy first and refining only the few
 //! best places at full size, inside an area that is usually a few hundred
 //! pixels across.
-
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use nautilus_core::RawImage;
 
@@ -367,6 +365,15 @@ impl Template {
         })
     }
 
+    /// The picture's size in pixels, at the largest scale looked at.
+    pub fn size(&self) -> (u32, u32) {
+        self.sizes
+            .iter()
+            .map(|s| (s.w, s.h))
+            .max()
+            .unwrap_or((0, 0))
+    }
+
     pub fn find(&self, img: &RawImage) -> Option<Match> {
         self.find_in(img, None)
     }
@@ -385,8 +392,8 @@ impl Template {
             .collect()
     }
 
-    /// The best score anywhere in an area, for diagnosis.
-    #[cfg(test)]
+    /// The best place anywhere in an area and its score, good enough or
+    /// not: for diagnosis.
     pub fn best(&self, img: &RawImage, area: Option<Rect>) -> Option<(Rect, f32)> {
         self.places(img, area.unwrap_or(self.area), f32::MIN, 1)
             .first()
@@ -399,257 +406,4 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
     let w = a.x2.min(b.x2).saturating_sub(a.x1.max(b.x1));
     let h = a.y2.min(b.y2).saturating_sub(a.y1.max(b.y1));
     w * h * 4 > (a.w() * a.h()).min(b.w() * b.h())
-}
-
-const TABLE: &str = include_str!("templates/templates.tsv");
-
-macro_rules! templates {
-    ($($f:literal),* $(,)?) => { &[$(($f, include_bytes!(concat!("templates/", $f)) as &[u8])),*] };
-}
-
-/// The template files, compiled in. Every file `templates.tsv` names must be
-/// listed here; the test says which one is missing.
-const FILES: &[(&str, &[u8])] = templates![
-    "recall.png",
-    "march-toggle.png",
-    "back-arrow.png",
-    "label-gather.png",
-    "label-create-march.png",
-    "label-march.png",
-    "label-join.png",
-    "title-march-panel.png",
-    "btn-to-city.png",
-    "btn-to-map.png",
-    "ring-info.png",
-    "bld-hall-of-order.png",
-    "bld-infantry-barracks.png",
-    "bld-cavalry-barracks.png",
-    "bld-monastery.png",
-    "bld-siege-workshop.png",
-    "bld-alliance-center.png",
-    "bld-market.png",
-    "bld-hospital.png",
-    "title-quest.png",
-    "title-titans-legacy.png",
-    "title-items-artifacts.png",
-    "title-items-resources.png",
-    "title-items-speedups.png",
-    "title-items-buffs.png",
-    "title-items-other.png",
-    "title-items-pets.png",
-    "title-alliance.png",
-    "title-war.png",
-    "rally-join.png",
-    "rally-joined.png",
-    "rally-target-dark-fortress.png",
-];
-
-fn load() -> (HashMap<String, Template>, Vec<String>) {
-    let mut out = HashMap::new();
-    let mut problems = Vec::new();
-    for line in TABLE
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-    {
-        let cols: Vec<&str> = line.split('\t').collect();
-        // An optional fifth column lists the scales to look at, e.g.
-        // "0.9,1,1.1"; without it, the template's own size only.
-        let (name, file, area, score, scales) = match cols[..] {
-            [n, f, a, s] => (n, f, a, s, "1"),
-            [n, f, a, s, k] => (n, f, a, s, k),
-            _ => {
-                problems.push(format!("bad line: {line}"));
-                continue;
-            }
-        };
-        let Ok(scales) = scales
-            .split(',')
-            .map(|k| k.trim().parse::<f32>())
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            problems.push(format!("{name}: bad scales"));
-            continue;
-        };
-        let Some((_, bytes)) = FILES.iter().find(|(f, _)| *f == file) else {
-            problems.push(format!("{file} is not listed in FILES"));
-            continue;
-        };
-        let nums: Vec<u32> = area
-            .split(',')
-            .filter_map(|n| n.trim().parse().ok())
-            .collect();
-        let (Ok(score), &[x1, y1, x2, y2]) = (score.trim().parse::<f32>(), &nums[..]) else {
-            problems.push(format!("{name}: bad area or score"));
-            continue;
-        };
-        match Template::from_png(name, bytes, Rect::new(x1, y1, x2, y2), score, &scales) {
-            Ok(t) => {
-                out.insert(name.to_string(), t);
-            }
-            Err(e) => problems.push(e),
-        }
-    }
-    (out, problems)
-}
-
-/// A built-in template by name. Unknown names are a programming error, and
-/// the test loads every one.
-pub fn template(name: &str) -> &'static Template {
-    static ALL: OnceLock<HashMap<String, Template>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let (all, problems) = load();
-        for p in problems {
-            eprintln!("nautilus-mcp: template: {p}");
-        }
-        all
-    })
-    .get(name)
-    .unwrap_or_else(|| panic!("no template named {name}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn image(bytes: &[u8]) -> RawImage {
-        nautilus_core::image::decode_png(bytes).unwrap()
-    }
-
-    #[test]
-    fn every_template_loads() {
-        let (all, problems) = load();
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(
-            all.len(),
-            FILES.len(),
-            "a file is listed but not in templates.tsv"
-        );
-    }
-
-    macro_rules! cases {
-        ($($f:literal),* $(,)?) => { &[$(($f, include_bytes!(concat!("templates/cases/", $f)) as &[u8])),*] };
-    }
-
-    /// Crops of real screens, each with the templates it must and must not
-    /// show (`cases.tsv`). Searched whole, not in the template's area.
-    const CASES: &[(&str, &[u8])] = cases![
-        "recall-yes.png",
-        "recall-yes-2.png",
-        "recall-gone.png",
-        "toggle-five.png",
-        "toggle-one.png",
-        "toggle-none.png",
-        "toggle-sand.png",
-        "back-daily.png",
-        "back-compose.png",
-        "back-inventory.png",
-        "back-none-marches.png",
-        "back-none-select.png",
-        "back-none-march-panel.png",
-        "city-ring-monastery.png",
-        "city-ring-hospital.png",
-        "city-ring-unlearned.png",
-        "city-no-ring.png",
-        "title-quests.png",
-        "title-challenges.png",
-        "title-bag-resources.png",
-        "title-bag-speedups.png",
-        "title-bag-pets.png",
-        "rally-plus.png",
-        "rally-no-plus.png",
-        "rally-flag.png",
-        "rally-no-flag.png",
-        "rally-target.png",
-        "title-alliance.png",
-        "title-war.png",
-        "gather-panel.png",
-        "empty-panel.png",
-        "select-card.png",
-        "compose-go.png",
-        "alliance-mine-gather.png",
-        "darkling-attack.png",
-        "alliance-join.png",
-        "quest-rows.png",
-        "panel-title-four.png",
-        "panel-title-five.png",
-        "panel-title-daily.png",
-        "corner-city.png",
-        "corner-map.png",
-        "corner-map-2.png",
-        "corner-daily.png",
-        "corner-compose.png",
-    ];
-
-    #[test]
-    fn templates_find_what_they_should_and_nothing_else() {
-        let table = include_str!("templates/cases/cases.tsv");
-        let mut failures = Vec::new();
-        let mut seen = 0;
-        for line in table
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let [file, name, want] = cols[..] else {
-                panic!("bad line: {line}")
-            };
-            let (_, bytes) = CASES
-                .iter()
-                .find(|(f, _)| *f == file)
-                .unwrap_or_else(|| panic!("{file} not in CASES"));
-            let img = image(bytes);
-            let t = template(name);
-            let whole = Rect::new(0, 0, img.width, img.height);
-            let got = t.find_in(&img, Some(whole));
-            let best = t.best(&img, Some(whole));
-            let ok = match want {
-                "yes" => got.is_some(),
-                "no" => got.is_none(),
-                _ => panic!("want is yes or no: {line}"),
-            };
-            if !ok {
-                failures.push(format!(
-                    "{file}: {name} want {want}, got {got:?} (best {best:?})"
-                ));
-            }
-            seen += 1;
-        }
-        assert!(seen >= CASES.len(), "every case file is used");
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    #[test]
-    fn a_template_finds_itself_exactly() {
-        for line in TABLE
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        {
-            let cols: Vec<&str> = line.split('\t').collect();
-            let (name, file) = (cols[0], cols[1]);
-            let (_, bytes) = FILES.iter().find(|(f, _)| *f == file).unwrap();
-            let img = image(bytes);
-            let t = template(name);
-            // Pasted onto grey, offset by an odd amount.
-            let mut canvas = RawImage {
-                width: img.width + 37,
-                height: img.height + 23,
-                rgba: vec![128; ((img.width + 37) * (img.height + 23) * 4) as usize],
-            };
-            for y in 0..img.height {
-                for x in 0..img.width {
-                    let s = ((y * img.width + x) * 4) as usize;
-                    let d = (((y + 11) * canvas.width + x + 19) * 4) as usize;
-                    if img.rgba[s + 3] >= 128 {
-                        canvas.rgba[d..d + 4].copy_from_slice(&img.rgba[s..s + 4]);
-                    }
-                }
-            }
-            let whole = Rect::new(0, 0, canvas.width, canvas.height);
-            let m = t
-                .find_in(&canvas, Some(whole))
-                .unwrap_or_else(|| panic!("{file} not found"));
-            assert_eq!((m.rect.x1, m.rect.y1), (19, 11), "{file}");
-            assert!(m.score > 0.99, "{file}: {}", m.score);
-        }
-    }
 }

@@ -1,0 +1,7 @@
+# The Call of Dragons pack: what `cod.*` commands recognise the game by.
+name = "cod"
+title = "Call of Dragons (コール オブ ドラゴンズ), Japanese client"
+app = "com.farlightgames.samo.gp.jp"
+# The screen every area and template here was measured on (Retroid Pocket 3+,
+# landscape). Screenshots of another size are resampled to it first.
+reference = [1336, 752]

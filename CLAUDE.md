@@ -262,8 +262,10 @@ project's own commands through it.
 | `proxy/config.rs` | `[servers.*]` / `[wrapper.*]`, loading and comment-preserving edits |
 | `proxy/search.rs`, `proxy/wrapper.rs` | tool search; wrapper tools |
 | `run/mod.rs` | `nautilus_run`: command lines, the session (tap, observe, steps, budget), help |
-| `run/vision.rs`, `run/glyphs/` | pixel helpers, and the digit reader with its labelled samples |
-| `run/matcher.rs`, `run/templates/` | template matching: known pictures (icons, button labels) and where to look for them |
+| `run/vision.rs` | pixel helpers, and the digit reader (its labelled samples are a pack's `glyphs/`) |
+| `run/matcher.rs` | template matching: known pictures (icons, button labels) in a stated area |
+| `run/pack.rs`, `build.rs` | content packs: loading, the built-in ones (`contentpacks/`, compiled in), and the check their tests run |
+| `run/pack_cmd.rs` | `pack.*`: any pack's templates on the screen, with no app code |
 | `run/cod.rs` | the Call of Dragons commands — the only file that knows the game |
 
 ### One config, and it is nautilus's
@@ -948,6 +950,11 @@ checking **every step against a fresh screenshot** before the next.
 | `cod.inventory [tab=]` | open the bag, optionally a tab; screenshot |
 | `cod.daily` | daily challenges: each row's progress and button |
 | `cod.close` | back to the map: panels, the march panel, back-arrow dialogs, promotions, the city |
+| `pack.list` | content packs: built in, and found in the pack directories |
+| `pack.check <pack\|dir>` | offline: the pack loads, each template finds itself, every case comes out as stated |
+| `pack.find <pack> [names]` | where a pack's templates are on the screen now |
+| `pack.screen <pack>` | which of the pack's `screens.tsv` screens is showing |
+| `pack.tap <pack> <template> [expect=]` | tap a template found on the screen; refuses `no_tap` ones |
 
 ### Why commands, and why here
 
@@ -1069,13 +1076,51 @@ scale 1 on every shot, and text does not survive a 3% misfit — a name caught
 mid-bounce (ring and label both ~5% large) scored 0.88-0.92 and is reported
 as `unknown`, which is the honest answer for that frame.
 
-Adding one: cut it from a screenshot (alpha 0 where it should be ignored),
-add a line to `templates/templates.tsv` (name, file, area, score, [scales]) and the file
-to `FILES`, and crops of real screens to `templates/cases/` with `yes`/`no`
-per template. `COD_TEMPLATES=1 NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens
+Adding one: cut it from a screenshot (alpha 0 where it should be ignored)
+into the pack's `templates/`, add a line to its `templates.tsv` (name, file,
+area, score, [scales]), and crops of real screens to its `cases/` with
+`yes`/`no` per template in `cases.tsv` — the `new-contentpack` skill walks
+through it, with `packtool.py` doing the cutting. `COD_TEMPLATES=1 NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens
 -- --ignored --nocapture` prints every template's best score on every
 screenshot (`COD_TEMPLATES=ring-info,bld-market` names the ones to print);
 `COD_UI=1` prints `ui_status` and how long it took.
+
+### Content packs: what an app looks like is data
+
+The matcher and the digit reader know no game. What they look *for* is a
+**content pack**, a directory under `contentpacks/`:
+
+| file | |
+|---|---|
+| `pack.toml` | name (= the directory), title, app package, `reference` size, `no_tap` |
+| `templates.tsv`, `templates/` | the pictures and where each may appear |
+| `screens.tsv` | optional: a screen is the templates found on it, first match wins |
+| `glyphs/` | optional: the digit reader's labelled samples |
+| `cases/` | crops of real screens, `yes`/`no` per template |
+
+`build.rs` compiles every pack under `contentpacks/` in — listing files is
+the build's job, so there is no `FILES` array to keep in step any more — and
+`cases/` into the tests only (they are most of the bytes). `cod.rs` asks the
+built-in `cod` pack for its templates and reader by name. One check,
+`Pack::check`, serves both `cargo test` (every built-in pack) and
+`pack.check` (any directory): the pack loads with no problems, each template
+finds itself pasted onto grey, each case comes out as `cases.tsv` says, the
+glyph samples read back and, leave-one-out, are never misread. Templates
+lacking a yes or a no case are listed as `untested`, not failed.
+
+At run time packs are also read from `$NAUTILUS_PACKS` (a path list), else
+`~/.config/nautilus/contentpacks/`, and any `pack.*` command takes a
+directory path. A pack read from a directory is loaded afresh on every
+command, so a pack being cut from a test play is used and checked without
+rebuilding anything. A built-in name wins over a directory of the same name
+— `cod.*` and `pack.* cod` never disagree — and `pack.list` names the
+shadowed one. A directory pack reads only files inside itself.
+
+The `pack.*` commands are generic on purpose: they find, classify and press,
+and know nothing of what a button does. A game that needs more — a sequence,
+a number read, a refusal like `cod.rally`'s — gets its own module, as
+`cod.rs`. `pack.tap` refuses templates in the pack's `no_tap` list, for
+whatever spends or cannot be undone.
 
 ### Reading digits without OCR
 
@@ -1087,8 +1132,8 @@ refused, never read as a different digit**, and callers parse with a strict
 pattern, so a refusal becomes "could not read", never a wrong number.
 
 - Glyphs are column runs of ink inside the text's row band; each is matched to
-  labelled samples (`run/glyphs/*.png` + `labels.tsv`; the samples *are* the
-  templates).
+  labelled samples (a pack's `glyphs/*.png` + `labels.tsv`; the samples *are*
+  the templates).
 - A match must beat the nearest *other* character by 1.4x. Distance alone
   cannot catch a digit whose own template is missing: with the readout's only 9
   left out, it sat at 0.035 from a 0, inside the range of correct reads.
@@ -1098,10 +1143,10 @@ pattern, so a refusal becomes "could not read", never a wrong number.
 - `parse_xy` refuses a number that runs into a `?`. Without that, `Y:796` read
   as `Y:7??` came back as 7 — a real bug, caught on a live panel.
 
-The test `without_its_own_templates_a_sample_is_refused_never_misread` is
-leave-one-out over every sample, and asserts exactly that property. Adding a
-sample: crop it, add a line to `labels.tsv` (`_` for a glyph present but not
-learned, such as a footer's kanji), list it in `SAMPLES`. Real screenshots can
+`vision::check_samples`, part of every pack's check, is leave-one-out over
+every sample and asserts exactly that property. Adding a sample: crop it into
+the pack's `glyphs/`, add a line to `labels.tsv` (`_` for a glyph present but
+not learned, such as a footer's kanji). Real screenshots can
 be run through every detector with
 `NAUTILUS_COD_SHOTS=<dir> cargo test cod_screens -- --ignored --nocapture`.
 
@@ -1196,7 +1241,9 @@ nautilus-mcp/
 │   ├── android/         # device.rs (adb transport), tools.rs (primitives)
 │   └── nautilus.udl
 ├── crates/lib/examples/ # android_probe.rs — drive the tools without the server
-├── crates/server/src/   # the hub: mcp.rs, cli.rs, the in-process core, proxy/
+├── crates/server/src/   # the hub: mcp.rs, cli.rs, the in-process core, proxy/, run/
+├── contentpacks/        # what each app looks like: templates, screens, glyphs, cases (cod)
+├── .claude/skills/new-contentpack/  # building a pack from a test play, and packtool.py
 ├── swift/Sources/
 │   ├── NautilusMcp/     # executable: args + stdio loop
 │   ├── NautilusKit/     # MCP server + tools

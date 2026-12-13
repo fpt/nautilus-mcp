@@ -1,0 +1,8 @@
+# screen	templates that must all be found	[templates that must not be]
+# First match wins, so overlays come before what they cover. Only for
+# `pack.screen`; the cod.* commands read the screen with cod.ui_status, which
+# knows much more.
+march_panel	title-march-panel
+dialog	back-arrow
+city	btn-to-map
+map	btn-to-city

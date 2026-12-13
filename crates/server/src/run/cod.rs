@@ -123,6 +123,20 @@ pub const COMMANDS: &[Command] = &[
         ui: Some(ui_status),
     },
     Command {
+        name: "cod.rally",
+        usage: "cod.rally [row=N]",
+        summary: "Join an alliance rally on a monster (a darkling fortress) with the default march.",
+        details: "Opens 同盟 → 戦争 (the rally list), finds the rallies a march can still join, and joins \
+            one: its + → 部隊作成 → 進軍 with the game's default heroes and troops. Confirmed by the \
+            joined flag appearing on that row; ends back on the map. With one joinable rally it is \
+            chosen; with several, row=N (top to bottom) says which, and without it the list is \
+            returned. It joins ONLY rallies whose target it recognises as a monster (闇の城砦, a \
+            darkling fortress) — never one on a player or a city — and it never starts a rally. \
+            Needs a free march slot (cod.marches).",
+        run: rally,
+        ui: Some(ui_status),
+    },
+    Command {
         name: "cod.inventory",
         usage: "cod.inventory [tab=1-6]",
         summary: "Open the item bag (アイテム) and show it. Left open; cod.close shuts it.",
@@ -231,6 +245,9 @@ const DAILY_ROW_PITCH: u32 = 134;
 
 /// A dialog's back arrow, top left.
 const BACK_ARROW: (u32, u32) = (22, 34);
+/// 同盟 in the bottom bar, and 戦争 (war) in the alliance dialog.
+const ALLIANCE_BUTTON: (u32, u32) = (998, 700);
+const ALLIANCE_WAR: (u32, u32) = (605, 470);
 
 // ============================================================================
 // Reading the screen
@@ -765,6 +782,8 @@ const DIALOGS: &[(&str, &str, Option<&str>, &str)] = &[
     ("title-items-buffs", "items", Some("buffs"), "バフ"),
     ("title-items-other", "items", Some("other"), "その他"),
     ("title-items-pets", "items", Some("pet_bag"), "ペットバッグ"),
+    ("title-alliance", "alliance", None, "同盟"),
+    ("title-war", "alliance_war", Some("rallies"), "戦争"),
 ];
 
 fn dialog_name(s: &Shot) -> Option<(&'static str, Option<&'static str>, &'static str)> {
@@ -817,6 +836,240 @@ fn selected_building(s: &Shot) -> Value {
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, n)| n);
     json!({ "building": name.unwrap_or("unknown"), "info_at": norm(cx, cy) })
+}
+
+/// Rally targets this command will join: monsters, never players.
+const RALLY_TARGETS: &[(&str, &str)] = &[("rally-target-dark-fortress", "darkling_fortress")];
+
+/// One row of the alliance's rally list (同盟 → 戦争 → 集結).
+struct Rally {
+    /// The row's line: the + button's centre, or where it would be.
+    y: u32,
+    /// The green + that joins; absent once joined (or when not joinable).
+    join: Option<Rect>,
+    /// The green flag at the row's left: this account has a march in it.
+    joined: bool,
+    /// The target, when it is one of `RALLY_TARGETS`.
+    target: Option<&'static str>,
+}
+
+impl Rally {
+    fn json(&self, row: usize) -> Value {
+        json!({
+            "row": row,
+            "target": self.target.unwrap_or("unknown (not a known monster)"),
+            "joined": self.joined,
+            "joinable": self.join.is_some(),
+        })
+    }
+}
+
+/// The rows of the rally list on screen, top to bottom. A row is anchored
+/// by its + (joinable) or its joined flag, which sits 69 px above the +
+/// line at the row's left; the target's name is right of the +.
+fn rallies(s: &Shot) -> Vec<Rally> {
+    let mut rows: Vec<Rally> = template("rally-join")
+        .find_all(&s.img, None)
+        .into_iter()
+        .map(|m| Rally {
+            y: m.rect.cy(),
+            join: Some(m.rect),
+            joined: false,
+            target: None,
+        })
+        .collect();
+    for f in template("rally-joined").find_all(&s.img, None) {
+        let y = f.rect.cy() + 69;
+        match rows.iter_mut().find(|r| r.y.abs_diff(y) < 30) {
+            Some(r) => r.joined = true,
+            None => rows.push(Rally {
+                y,
+                join: None,
+                joined: true,
+                target: None,
+            }),
+        }
+    }
+    rows.sort_by_key(|r| r.y);
+    for r in &mut rows {
+        let band = Rect::new(980, r.y.saturating_sub(15), 1270, r.y + 40);
+        r.target = RALLY_TARGETS
+            .iter()
+            .find(|(t, _)| template(t).find_in(&s.img, Some(band)).is_some())
+            .map(|(_, n)| *n);
+    }
+    rows
+}
+
+/// From the map to the rally list: 同盟, then 戦争, each confirmed by the
+/// dialog's title and retried — a tap does not always take.
+fn open_rallies(sess: &mut Session) -> Result<Shot> {
+    let (s, _) = wait_for_map(sess, 2)?;
+    if let Some(p) = panel(&s) {
+        dismiss_panel(sess, &p, CENTRE)?;
+    }
+    let mut steps = [
+        (ALLIANCE_BUTTON, "同盟 (alliance)", "title-alliance"),
+        (ALLIANCE_WAR, "戦争 (war)", "title-war"),
+    ]
+    .into_iter();
+    let mut last = None;
+    for (at, what, title) in &mut steps {
+        let mut open = None;
+        for _ in 0..3 {
+            sess.tap(at.0, at.1, what)?;
+            sess.sleep(1.5);
+            let s = sess.observe()?;
+            if template(title).find(&s.img).is_some() {
+                open = Some(s);
+                break;
+            }
+        }
+        match open {
+            Some(s) => last = Some(s),
+            None => {
+                back_to_map(sess)?;
+                return Err(sess.fail(format!("{what} did not open after three taps")));
+            }
+        }
+    }
+    Ok(last.expect("two steps"))
+}
+
+/// Back arrows until the map shows (at most three dialogs deep).
+fn back_to_map(sess: &mut Session) -> Result<()> {
+    for _ in 0..3 {
+        let s = sess.observe()?;
+        if readout(&s).is_some() || !back_arrow(&s) {
+            break;
+        }
+        sess.tap(BACK_ARROW.0, BACK_ARROW.1, "back arrow")?;
+        sess.sleep(1.2);
+    }
+    Ok(())
+}
+
+fn rally(sess: &mut Session, line: &Line) -> Result<Outcome> {
+    let row: Option<usize> = match line.opt("row") {
+        None => None,
+        Some(_) => Some(line.num("row", 1)?),
+    };
+    let s = open_rallies(sess)?;
+    let list = half(&s.img);
+    let rows = rallies(&s);
+    let listed: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| r.json(i + 1))
+        .collect();
+    let refuse = |sess: &mut Session, message: String| -> Result<Outcome> {
+        back_to_map(sess)?;
+        Err(Failure {
+            message,
+            shot: Some(list.clone()),
+        })
+    };
+    if rows.is_empty() {
+        return refuse(
+            sess,
+            "the alliance has no rally to join (同盟 → 戦争 → 集結 is empty); a rally must be started first".into(),
+        );
+    }
+    let i = match row {
+        Some(n) if n == 0 || n > rows.len() => {
+            return refuse(
+                sess,
+                format!(
+                    "row is 1 to {}; the list: {}",
+                    rows.len(),
+                    Value::from(listed.clone())
+                ),
+            );
+        }
+        Some(n) => n - 1,
+        None => {
+            let open: Vec<usize> = (0..rows.len())
+                .filter(|&i| rows[i].join.is_some() && rows[i].target.is_some())
+                .collect();
+            match open[..] {
+                [i] => i,
+                [] if rows.iter().any(|r| r.joined) => {
+                    back_to_map(sess)?;
+                    return Ok(Outcome {
+                        data: json!({ "joined": false, "already_joined": true, "rallies": listed,
+                            "note": "This account already has a march in the rally; nothing was sent." }),
+                        images: vec![list],
+                    });
+                }
+                [] => {
+                    return refuse(sess, format!(
+                        "no rally here can be joined by this command (it joins only rallies on a known monster): {}",
+                        Value::from(listed.clone())
+                    ));
+                }
+                _ => {
+                    return refuse(
+                        sess,
+                        format!(
+                            "{} rallies can be joined; say which with row=N (top to bottom): {}",
+                            open.len(),
+                            Value::from(listed.clone())
+                        ),
+                    );
+                }
+            }
+        }
+    };
+    let r = &rows[i];
+    if r.joined {
+        back_to_map(sess)?;
+        return Ok(Outcome {
+            data: json!({ "joined": false, "already_joined": true, "rally": r.json(i + 1),
+                "note": "This account already has a march in that rally; nothing was sent." }),
+            images: vec![list],
+        });
+    }
+    let Some(target) = r.target else {
+        return refuse(sess, format!(
+            "row {} is a rally on something this command does not recognise as a monster — it never joins \
+             a rally on a player or a city; nothing was pressed",
+            i + 1
+        ));
+    };
+    let Some(plus) = r.join else {
+        return refuse(
+            sess,
+            format!("row {} has no join button (full, or leaving)", i + 1),
+        );
+    };
+    let line_y = r.y;
+    sess.tap(plus.cx(), plus.cy(), "+ (join the rally)")?;
+    let s = reach_compose(sess, "the rally's +")?;
+    let (troops, _, composition) = send_default_march(sess, &s)?;
+    // Confirm from the list: the row now carries the joined flag.
+    let s = open_rallies(sess)?;
+    let after = rallies(&s);
+    let confirmed = after.iter().any(|a| a.joined && a.y.abs_diff(line_y) < 30);
+    let after_img = half(&s.img);
+    back_to_map(sess)?;
+    if !confirmed {
+        return Err(Failure {
+            message: "進軍 was pressed but the rally's row does not show the joined flag; check cod.marches".into(),
+            shot: Some(after_img),
+        });
+    }
+    Ok(Outcome {
+        data: json!({
+            "joined": true,
+            "row": i + 1,
+            "target": target,
+            "troops": troops,
+            "note": "Joined with the game's default march (its heroes and troops). The first image is the \
+                     rally list before, the second the march as composed, the third the list after. The \
+                     march waits at the rally's starter until it sets off; it cannot be recalled from here.",
+        }),
+        images: vec![list, composition, after_img],
+    })
 }
 
 fn goto(sess: &mut Session, line: &Line) -> Result<Outcome> {
@@ -977,6 +1230,67 @@ fn create_march_button(s: &Shot) -> Option<Rect> {
 }
 
 /// `cod.gather X Y`: send a new march to gather the resource node on that tile.
+/// After a button that starts a march (採集, a rally's +): through the
+/// march-select view (its 部隊作成 card) — or an alliance building's
+/// gatherer list — to the composition screen, which is returned.
+fn reach_compose(sess: &mut Session, after: &str) -> Result<Shot> {
+    for _ in 0..4 {
+        sess.sleep(1.0);
+        let s = sess.observe()?;
+        if march_go(&s).is_some() && back_arrow(&s) {
+            return Ok(s);
+        }
+        // An alliance building first lists its gatherers, with a row to join.
+        if back_arrow(&s) {
+            if let Some(m) = template("label-join").find(&s.img) {
+                sess.tap(
+                    m.rect.cx(),
+                    m.rect.cy(),
+                    "タップして加入 (join the alliance building's gatherers)",
+                )?;
+                continue;
+            }
+        }
+        if let Some(c) = create_march_button(&s) {
+            sess.tap(c.cx(), c.cy(), "部隊作成 (create a march)")?;
+            for _ in 0..3 {
+                sess.sleep(1.5);
+                let s = sess.observe()?;
+                if march_go(&s).is_some() && back_arrow(&s) {
+                    return Ok(s);
+                }
+            }
+            break;
+        }
+    }
+    Err(sess.fail(format!(
+        "after {after}, neither the march-select view (部隊作成) nor the march composition screen appeared — \
+         all slots may be in use (cod.marches), or a march is idle outside the city"
+    )))
+}
+
+/// On the composition screen: send what the game composed (its default
+/// heroes and troops), refusing an empty march, and wait for the map.
+/// Returns the troops, the load, and a half-size image of the composition.
+fn send_default_march(sess: &mut Session, s: &Shot) -> Result<(Option<u64>, Option<u64>, String)> {
+    let reader = Reader::builtin();
+    let troops = reader
+        .text(&s.img, MARCH_TROOPS, Ink::Dark)
+        .split_once('/')
+        .and_then(|(a, _)| parse_number(a));
+    let load = parse_number(&reader.text(&s.img, MARCH_LOAD, Ink::Dark));
+    if troops == Some(0) {
+        sess.tap(BACK_ARROW.0, BACK_ARROW.1, "back arrow: no troops to send")?;
+        return Err(sess.fail("the march composition has 0 troops; nothing was sent"));
+    }
+    let go = march_go(s).ok_or_else(|| sess.fail("the 進軍 button is gone"))?;
+    let composition = half(&s.img);
+    sess.tap(go.cx(), go.cy(), "進軍 (march)")?;
+    sess.sleep(1.5);
+    wait_for_map(sess, 3)?;
+    Ok((troops, load, composition))
+}
+
 fn gather(sess: &mut Session, line: &Line) -> Result<Outcome> {
     let x: u32 = line.arg(0, "X")?;
     let y: u32 = line.arg(1, "Y")?;
@@ -1000,60 +1314,8 @@ fn gather(sess: &mut Session, line: &Line) -> Result<Outcome> {
         });
     }
     sess.tap(b.cx(), b.cy(), "採集 (gather)")?;
-    // The march-select view, or straight to the composition screen.
-    let mut compose = None;
-    for _ in 0..4 {
-        sess.sleep(1.0);
-        let s = sess.observe()?;
-        if march_go(&s).is_some() && back_arrow(&s) {
-            compose = Some(s);
-            break;
-        }
-        // An alliance building first lists its gatherers, with a row to join.
-        if back_arrow(&s) {
-            if let Some(m) = template("label-join").find(&s.img) {
-                sess.tap(
-                    m.rect.cx(),
-                    m.rect.cy(),
-                    "タップして加入 (join the alliance building's gatherers)",
-                )?;
-                continue;
-            }
-        }
-        if let Some(c) = create_march_button(&s) {
-            sess.tap(c.cx(), c.cy(), "部隊作成 (create a march)")?;
-            for _ in 0..3 {
-                sess.sleep(1.5);
-                let s = sess.observe()?;
-                if march_go(&s).is_some() && back_arrow(&s) {
-                    compose = Some(s);
-                    break;
-                }
-            }
-            break;
-        }
-    }
-    let Some(s) = compose else {
-        return Err(sess.fail(
-            "after 採集, neither the march-select view (部隊作成) nor the march composition screen appeared — \
-             all slots may be in use (cod.marches), or a march is idle outside the city",
-        ));
-    };
-    let reader = Reader::builtin();
-    let troops_text = reader.text(&s.img, MARCH_TROOPS, Ink::Dark);
-    let troops = troops_text
-        .split_once('/')
-        .and_then(|(a, _)| parse_number(a));
-    let load = parse_number(&reader.text(&s.img, MARCH_LOAD, Ink::Dark));
-    if troops == Some(0) {
-        sess.tap(BACK_ARROW.0, BACK_ARROW.1, "back arrow: no troops to send")?;
-        return Err(sess.fail("the march composition has 0 troops; nothing was sent"));
-    }
-    let go = march_go(&s).unwrap();
-    let composition = half(&s.img);
-    sess.tap(go.cx(), go.cy(), "進軍 (march)")?;
-    sess.sleep(1.5);
-    let (_, _) = wait_for_map(sess, 3)?;
+    let s = reach_compose(sess, "採集")?;
+    let (troops, load, composition) = send_default_march(sess, &s)?;
     // Confirm from the march list.
     let mut confirmed = false;
     let mut rows = Vec::new();

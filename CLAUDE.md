@@ -943,6 +943,7 @@ checking **every step against a fresh screenshot** before the next.
 | `cod.explore [radius=] [max=]` | every badge in view (and neighbouring views): kind and exact X/Y |
 | `cod.marches` | slots used/total; each march's X/Y, timer and state (gathering / marching / returning) |
 | `cod.gather X Y` | send a new march to the node at X/Y; confirmed from the march list |
+| `cod.rally [row=N]` | join an alliance rally on a monster with the default march; confirmed by the row's joined flag |
 | `cod.return <row \| X Y \| all>` | recall a march; confirmed by its recall button disappearing |
 | `cod.inventory [tab=]` | open the bag, optionally a tab; screenshot |
 | `cod.daily` | daily challenges: each row's progress and button |
@@ -1137,6 +1138,15 @@ be run through every detector with
   march-select view whose card offers 部隊作成; the composition screen comes
   pre-filled with the game's default heroes and troops. `cod.gather` sends that
   default, refusing only an empty one.
+- **A rally is joined from 同盟 → 戦争 (the 集結 list).** Each row has the
+  starter at the left, the target at the right, and a green + between; the +
+  leads to the same march-select view and 部隊作成 → 進軍 as gathering. Once
+  joined the + is gone and a green flag sits at the row's left, 69 px above
+  the + line. `cod.rally` joins only rallies whose target it recognises as a
+  monster (闇の城砦, by a name template) — a rally on a player is refused even
+  with `row=N` — and never starts one. An empty list says
+  同盟に戦争は起きていません: a rally sets off when its timer ends, and then
+  it is gone from the list.
 - **Taps do not always take.** アイテム needed three taps once and one the next
   time; every opener retries and checks.
 - **Never BACK, nor Esc — the game treats them alike.** With nothing open

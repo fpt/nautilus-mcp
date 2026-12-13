@@ -61,7 +61,7 @@ the screen and stopping, with a screenshot, when it cannot confirm one. The
 first set is for Call of Dragons — `cod.ui_status` (and every result ends with
 the same structured UI state), `cod.goto 1140 810` (exact navigation through
 the game's own go-to box), `cod.explore` (every node and creature in view, with
-exact coordinates), `cod.marches`, `cod.gather X Y`, `cod.return`, `cod.inspect`, `cod.daily`,
+exact coordinates), `cod.marches`, `cod.gather X Y`, `cod.rally`, `cod.return`, `cod.inspect`, `cod.daily`,
 `cod.inventory`, `cod.close` — for clients that cannot reliably plan and check a
 dozen taps themselves.
 

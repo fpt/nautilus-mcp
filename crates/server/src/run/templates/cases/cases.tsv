@@ -62,3 +62,14 @@ title-bag-speedups.png	title-items-resources	no
 title-bag-pets.png	title-items-pets	yes
 title-bag-pets.png	title-items-other	no
 title-bag-pets.png	title-quest	no
+rally-plus.png	rally-join	yes
+rally-no-plus.png	rally-join	no
+rally-flag.png	rally-joined	yes
+rally-no-flag.png	rally-joined	no
+rally-target.png	rally-target-dark-fortress	yes
+title-quests.png	rally-target-dark-fortress	no
+title-alliance.png	title-alliance	yes
+title-alliance.png	title-war	no
+title-war.png	title-war	yes
+title-war.png	title-alliance	no
+title-bag-resources.png	title-war	no

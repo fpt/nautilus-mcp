@@ -21,6 +21,7 @@ commands:
   - {run: "cod.explore",        replaces: "hunting the map by eye for nodes and darklings"}
   - {run: "cod.marches",        replaces: check_marches}
   - {run: "cod.gather X Y",     replaces: "tapping a node, 採集, 部隊作成, 進軍"}
+  - {run: "cod.rally [row=N]",  replaces: "同盟 → 戦争, a rally's +, 部隊作成, 進軍 (monsters only)"}
   - {run: "cod.return <row|X Y|all>", replaces: "the march panel's recall button"}
   - {run: "cod.daily",          replaces: "steps 1-3 of complete_daily_challenges"}
   - {run: "cod.inventory",      replaces: "opening アイテム"}

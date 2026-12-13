@@ -15,7 +15,7 @@ app:
 # cover yet (attacking, chests, the merchant).
 # ---------------------------------------------------------------------------
 commands:
-  - {run: "cod.state",          replaces: state_detection}
+  - {run: "cod.ui_status",      replaces: state_detection}
   - {run: "cod.goto X Y",       replaces: "panning the map by hand"}
   - {run: "cod.inspect X Y",    replaces: "tapping a tile and reading its panel"}
   - {run: "cod.explore",        replaces: "hunting the map by eye for nodes and darklings"}

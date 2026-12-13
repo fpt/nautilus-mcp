@@ -1,0 +1,11 @@
+# name	file	area x1,y1,x2,y2 (reference px)	min score
+recall	recall.png	470,60,580,740	0.8
+march-toggle	march-toggle.png	1280,240,1336,440	0.8
+back-arrow	back-arrow.png	0,0,90,90	0.8
+label-gather	label-gather.png	0,60,1300,752	0.94
+label-create-march	label-create-march.png	930,90,1200,230	0.94
+label-march	label-march.png	950,590,1280,730	0.94
+label-join	label-join.png	100,330,700,430	0.94
+title-march-panel	title-march-panel.png	440,0,760,80	0.94
+btn-to-city	btn-to-city.png	0,620,140,752	0.8
+btn-to-map	btn-to-map.png	0,620,140,752	0.8

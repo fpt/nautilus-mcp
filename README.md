@@ -58,7 +58,8 @@ Chrome publishes no page through Accessibility and reads as toolbar only.
 **Commands for whole objectives.** `nautilus_run` takes a command line and
 carries out the objective through the tools above, checking every step against
 the screen and stopping, with a screenshot, when it cannot confirm one. The
-first set is for Call of Dragons — `cod.goto 1140 810` (exact navigation through
+first set is for Call of Dragons — `cod.ui_status` (and every result ends with
+the same structured UI state), `cod.goto 1140 810` (exact navigation through
 the game's own go-to box), `cod.explore` (every node and creature in view, with
 exact coordinates), `cod.marches`, `cod.gather X Y`, `cod.return`, `cod.inspect`, `cod.daily`,
 `cod.inventory`, `cod.close` — for clients that cannot reliably plan and check a

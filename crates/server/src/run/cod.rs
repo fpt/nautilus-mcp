@@ -18,6 +18,7 @@
 
 use serde_json::{json, Value};
 
+use super::matcher::template;
 use super::vision::{
     blobs, fraction, lum, mean_lum, parse_number, parse_xy, sat, Ink, Reader, Rect,
 };
@@ -25,13 +26,24 @@ use super::{crop, half, png, stack, Command, Failure, Line, Outcome, Result, Ses
 
 pub const COMMANDS: &[Command] = &[
     Command {
+        name: "cod.ui_status",
+        usage: "cod.ui_status",
+        summary: "Where the game is: screen (map, city, a dialog, ...), open panels, the march list — as JSON. Every other command ends with the same, as \"ui\".",
+        details: "One screenshot, read by the same detectors the commands use. `screen` is one of map, \
+            city, march_panel, march_compose, march_select, alliance_gatherers, promotion, dialog, unknown. \
+            On the map: the camera's exact x/y, and `tile_panel` (kind and X/Y) when one is open. \
+            `march_list` is open, closed, or none (no march out — the list is not shown at all). \
+            Nothing is tapped. The screenshot is returned too when the screen is not recognised.",
+        run: state,
+        ui: None,
+    },
+    Command {
         name: "cod.state",
         usage: "cod.state",
-        summary: "Where the game is: on the map (with the camera's exact X/Y), or covered by something else.",
-        details: "Reads the coordinate readout at the top left. On the map it reports \
-            {screen: \"map\", x, y}; otherwise {screen: \"other\"} with a half-size screenshot \
-            so you can see what is in the way (cod.close clears the usual things).",
+        summary: "The same as cod.ui_status.",
+        details: "Kept for callers that learned the earlier name.",
         run: state,
+        ui: None,
     },
     Command {
         name: "cod.goto",
@@ -43,6 +55,7 @@ pub const COMMANDS: &[Command] = &[
             standard zoom. The target tile is then the centre of the screen (668,376 of \
             1336x752), which cod.inspect taps.",
         run: goto,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.inspect",
@@ -55,6 +68,7 @@ pub const COMMANDS: &[Command] = &[
             Japanese text, e.g. 'Lv.7 金鉱'; 採集者 なし means nobody is gathering there). \
             Nothing in the panel is pressed.",
         run: inspect,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.explore",
@@ -70,6 +84,7 @@ pub const COMMANDS: &[Command] = &[
             order, for reading the names and levels. Objects under the HUD (the top bar, the \
             right-hand column, the chat box) are not inspected.",
         run: explore,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.marches",
@@ -80,6 +95,7 @@ pub const COMMANDS: &[Command] = &[
             word beside the timer (採集中 = gathering, 帰還中 = returning, ...) is in the \
             half-size image of the panel returned with the list.",
         run: marches,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.gather",
@@ -90,6 +106,7 @@ pub const COMMANDS: &[Command] = &[
             refuses if it has 0 troops, presses 進軍, and confirms a march to X/Y is in the march list. \
             Fails if every march slot is in use. Find nodes with cod.explore.",
         run: gather,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.return",
@@ -100,6 +117,7 @@ pub const COMMANDS: &[Command] = &[
             Whatever it was gathering stops; what it carries comes home with it. A march already \
             returning has no recall button and is refused.",
         run: recall,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.inventory",
@@ -110,6 +128,7 @@ pub const COMMANDS: &[Command] = &[
             bottom along the left edge), and returns a screenshot. Using an item is NOT done \
             here: 使用 in the detail pane spends it.",
         run: inventory,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.daily",
@@ -122,6 +141,7 @@ pub const COMMANDS: &[Command] = &[
             Pressing GO or claim is up to you: android_tap at the button's x,y (normalized \
             coordinates are given).",
         run: daily,
+        ui: Some(ui_status),
     },
     Command {
         name: "cod.close",
@@ -133,6 +153,7 @@ pub const COMMANDS: &[Command] = &[
             and no panel is open, or fails with a screenshot of what it could not close. Never \
             sends the BACK key, which in this game asks to quit.",
         run: close,
+        ui: Some(ui_status),
     },
 ];
 
@@ -182,7 +203,7 @@ const MARCH_RECALL_X: u32 = 520;
 /// On the march composition screen: 兵力 (troops) "20,952/250,000" and
 /// 積載量 (load) "859,032", read past their labels.
 const MARCH_TROOPS: Rect = Rect::new(764, 651, 922, 677);
-const MARCH_LOAD: Rect = Rect::new(778, 684, 860, 708);
+const MARCH_LOAD: Rect = Rect::new(778, 684, 905, 708);
 
 /// Tapping the dimmed map left of the march panel closes it.
 const MARCH_CLOSE: (u32, u32) = (200, 380);
@@ -666,20 +687,54 @@ fn tap_and_read(sess: &mut Session, at: (u32, u32)) -> Result<Option<(Panel, Sho
 
 fn state(sess: &mut Session, _: &Line) -> Result<Outcome> {
     let s = sess.observe()?;
-    match readout(&s) {
-        Some((x, y)) => {
-            let mut data = json!({ "screen": "map", "x": x, "y": y });
-            if let Some(p) = panel(&s) {
-                data["panel_open"] = panel_json(&p);
-            }
-            Ok(Outcome::data(data))
+    let ui = ui_status(&s);
+    let images = if ui["screen"] == "unknown" {
+        vec![half(&s.img)]
+    } else {
+        vec![]
+    };
+    Ok(Outcome { data: ui, images })
+}
+
+/// The UI state, read off one screenshot. Overlays are tested first: a
+/// dialog can leave the corner button or the toggle visible, dimmed, behind
+/// it.
+pub fn ui_status(s: &Shot) -> Value {
+    let mut ui = if promo_close(s).is_some() {
+        json!({ "screen": "promotion", "close_with": "cod.close" })
+    } else if march_panel_open(s) {
+        json!({ "screen": "march_panel" })
+    } else if march_go(s).is_some() && back_arrow(s) {
+        json!({ "screen": "march_compose" })
+    } else if back_arrow(s) && template("label-join").find(&s.img).is_some() {
+        json!({ "screen": "alliance_gatherers" })
+    } else if create_march_button(s).is_some() {
+        json!({ "screen": "march_select" })
+    } else if back_arrow(s) {
+        json!({ "screen": "dialog", "close_with": "cod.close" })
+    } else if template("btn-to-city").find(&s.img).is_some() || readout(s).is_some() {
+        let mut v = json!({ "screen": "map" });
+        if let Some((x, y)) = readout(s) {
+            v["x"] = json!(x);
+            v["y"] = json!(y);
         }
-        None => Ok(Outcome {
-            data: json!({ "screen": "other",
-                "note": "the map's coordinate readout is not visible: something covers it. cod.close clears panels, dialogs and promotions." }),
-            images: vec![half(&s.img)],
-        }),
-    }
+        v["tile_panel"] = panel(s)
+            .map(|p| json!({ "kind": p.kind.name(), "x": p.x, "y": p.y }))
+            .unwrap_or(Value::Null);
+        v
+    } else if template("btn-to-map").find(&s.img).is_some() {
+        json!({ "screen": "city" })
+    } else {
+        json!({ "screen": "unknown" })
+    };
+    let screen = ui["screen"].as_str().unwrap_or("").to_string();
+    ui["march_list"] = json!(match screen.as_str() {
+        "march_panel" => "open",
+        "map" | "city" if march_toggle(s).is_some() => "closed",
+        "map" | "city" => "none",
+        _ => "unknown",
+    });
+    ui
 }
 
 fn goto(sess: &mut Session, line: &Line) -> Result<Outcome> {
@@ -698,7 +753,12 @@ fn goto(sess: &mut Session, line: &Line) -> Result<Outcome> {
 /// it — and returns its panel, left open. An object's sprite is drawn about
 /// 70 px above its tile, so badges near the centre are tried first (their
 /// footer must name `want`), then the bare centre.
-fn find_panel(sess: &mut Session, s: &Shot, want: (u32, u32)) -> Result<(Panel, Shot)> {
+fn find_panel(
+    sess: &mut Session,
+    s: &Shot,
+    want: (u32, u32),
+    need: Option<Kind>,
+) -> Result<(Panel, Shot)> {
     let mut tries: Vec<(u32, u32)> = badges(s)
         .into_iter()
         .filter(|(x, y)| {
@@ -713,28 +773,52 @@ fn find_panel(sess: &mut Session, s: &Shot, want: (u32, u32)) -> Result<(Panel, 
         let dy = *y as i64 - (CENTRE.1 as i64 - 70);
         dx * dx + dy * dy
     });
-    tries.push(CENTRE);
+    // Then the ground around the centre: where a sprite stands over its
+    // tile, the tile itself, and either side — large buildings (an alliance
+    // mine) carry a name banner instead of a badge and sit off-centre.
+    for at in [
+        (CENTRE.0, CENTRE.1 - 70),
+        CENTRE,
+        (CENTRE.0 + 55, CENTRE.1 - 10),
+        (CENTRE.0 - 55, CENTRE.1 - 10),
+    ] {
+        if !tries
+            .iter()
+            .any(|t| t.0.abs_diff(at.0) < 30 && t.1.abs_diff(at.1) < 30)
+        {
+            tries.push(at);
+        }
+    }
+    // The bare ground of a building's own tile reports the same X/Y as the
+    // building, so an empty panel is only the answer when nothing else is.
     let mut seen = Vec::new();
+    let mut ground = None;
     for at in tries {
         let Some((p, shot)) = tap_and_read(sess, at)? else {
             continue;
         };
-        if (p.x, p.y) == want {
+        let here = (p.x, p.y) == want;
+        if here && p.kind != Kind::Empty && need.is_none_or(|k| k == p.kind) {
             return Ok((p, shot));
         }
+        if here && p.kind == Kind::Empty && ground.is_none() {
+            ground = Some(at);
+        }
         seen.push(format!("{} at X:{} Y:{}", p.kind.name(), p.x, p.y));
-        dismiss_panel(
-            sess,
-            &p,
-            if at == CENTRE {
-                (CENTRE.0, CENTRE.1 + 200)
-            } else {
-                at
-            },
-        )?;
+        dismiss_panel(sess, &p, (CENTRE.0, CENTRE.1 + 200))?;
+    }
+    if let (Some(at), None) = (ground, need) {
+        if let Some((p, shot)) = tap_and_read(sess, at)? {
+            if (p.x, p.y) == want {
+                return Ok((p, shot));
+            }
+            dismiss_panel(sess, &p, (CENTRE.0, CENTRE.1 + 200))?;
+        }
     }
     Err(sess.fail(format!(
-        "nothing on screen reported X:{} Y:{} (tapped: {})",
+        "nothing on screen reported {}X:{} Y:{} (tapped: {})",
+        need.map(|k| format!("a {} at ", k.name()))
+            .unwrap_or_default(),
         want.0,
         want.1,
         if seen.is_empty() {
@@ -762,13 +846,27 @@ fn inspect(sess: &mut Session, line: &Line) -> Result<Outcome> {
         }
         None => s,
     };
-    let (p, shot) = find_panel(sess, &s, target.unwrap_or(here))?;
+    let (p, shot) = find_panel(sess, &s, target.unwrap_or(here), None)?;
     let info = png(&crop(&shot.img, p.info));
     dismiss_panel(sess, &p, (CENTRE.0, CENTRE.1 + 200))?;
     Ok(Outcome {
         data: panel_json(&p),
         images: vec![info],
     })
+}
+
+/// Whether a button found by colour says what it should: the label template
+/// searched inside the button only. Labels are short dark words, and across a
+/// whole screen any dark word scores close to one (0.81-0.88 measured); inside
+/// the right button the real one scores 0.98-1.0.
+fn says(s: &Shot, button: Rect, label: &str) -> bool {
+    let area = Rect::new(
+        button.x1.saturating_sub(8),
+        button.y1.saturating_sub(8),
+        button.x2 + 8,
+        button.y2 + 8,
+    );
+    template(label).find_in(&s.img, Some(area)).is_some()
 }
 
 /// The yellow 進軍 (march) button on the march composition screen.
@@ -778,7 +876,11 @@ fn march_go(s: &Shot) -> Option<Rect> {
     blobs(&s.img, Rect::new(940, 590, 1280, 730), 4, 0.6, gold)
         .into_iter()
         .map(|b| b.rect)
-        .find(|r| (170..=270).contains(&r.w()) && (45..=100).contains(&r.h()))
+        .find(|r| {
+            (170..=270).contains(&r.w())
+                && (45..=100).contains(&r.h())
+                && says(s, *r, "label-march")
+        })
 }
 
 /// The march-select view after 採集: the map zoomed out, with a card
@@ -786,7 +888,9 @@ fn march_go(s: &Shot) -> Option<Rect> {
 fn create_march_button(s: &Shot) -> Option<Rect> {
     buttons(&s.img, Rect::new(930, 90, 1200, 220))
         .into_iter()
-        .find(|b| b.colour == Colour::Blue && b.rect.w() >= 140)
+        .find(|b| {
+            b.colour == Colour::Blue && b.rect.w() >= 140 && says(s, b.rect, "label-create-march")
+        })
         .map(|b| b.rect)
 }
 
@@ -796,7 +900,7 @@ fn gather(sess: &mut Session, line: &Line) -> Result<Outcome> {
     let y: u32 = line.arg(1, "Y")?;
     goto_xy(sess, x, y)?;
     let (s, _) = wait_for_map(sess, 2)?;
-    let (p, shot) = find_panel(sess, &s, (x, y))?;
+    let (p, shot) = find_panel(sess, &s, (x, y), Some(Kind::Resource))?;
     let info = png(&crop(&shot.img, p.info));
     if p.kind != Kind::Resource {
         dismiss_panel(sess, &p, (CENTRE.0, CENTRE.1 + 200))?;
@@ -806,15 +910,33 @@ fn gather(sess: &mut Session, line: &Line) -> Result<Outcome> {
         });
     }
     let b = p.buttons[0].rect;
+    if !says(&shot, b, "label-gather") {
+        dismiss_panel(sess, &p, (CENTRE.0, CENTRE.1 + 200))?;
+        return Err(Failure {
+            message: format!("the button on X:{x} Y:{y}'s panel does not read 採集 (gather); nothing was pressed"),
+            shot: Some(info),
+        });
+    }
     sess.tap(b.cx(), b.cy(), "採集 (gather)")?;
     // The march-select view, or straight to the composition screen.
     let mut compose = None;
-    for _ in 0..3 {
+    for _ in 0..4 {
         sess.sleep(1.0);
         let s = sess.observe()?;
         if march_go(&s).is_some() && back_arrow(&s) {
             compose = Some(s);
             break;
+        }
+        // An alliance building first lists its gatherers, with a row to join.
+        if back_arrow(&s) {
+            if let Some(m) = template("label-join").find(&s.img) {
+                sess.tap(
+                    m.rect.cx(),
+                    m.rect.cy(),
+                    "タップして加入 (join the alliance building's gatherers)",
+                )?;
+                continue;
+            }
         }
         if let Some(c) = create_march_button(&s) {
             sess.tap(c.cx(), c.cy(), "部隊作成 (create a march)")?;
@@ -1013,10 +1135,10 @@ impl CloneImage for nautilus_core::RawImage {
 }
 
 fn march_panel_open(s: &Shot) -> bool {
-    // A white sheet over the right two thirds, the dimmed map to the left.
-    fraction(&s.img, Rect::new(470, 60, 1180, 700), |p| lum(p) > 200.0) > 0.55
-        && mean_lum(&s.img, Rect::new(20, 200, 400, 600)) < 200.0
-        && parse_slots(s).is_some()
+    // By its title (a template). The slot counter beside it is faint grey,
+    // and "4/5" reads as two glyphs, not three — too weak to say the panel
+    // is there.
+    template("title-march-panel").find(&s.img).is_some()
 }
 
 fn parse_slots(s: &Shot) -> Option<(u32, u32)> {
@@ -1025,44 +1147,14 @@ fn parse_slots(s: &Shot) -> Option<(u32, u32)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-/// The march panel's toggle on the right edge: grey list lines on the dark
-/// bar beside the heroes. Only drawn while a march is out — with every march
-/// home, the column and the toggle disappear — and it moves with the number
-/// of marches (y 312 with five out, 335 with one). Returns where to tap.
+/// The march panel's toggle on the right edge (a template). Only drawn
+/// while a march is out — with every march home, the hero column and the
+/// toggle disappear — and it moves with the number of marches (y 312 with
+/// five out, 335 with one). Returns where to tap.
 fn march_toggle(s: &Shot) -> Option<(u32, u32)> {
-    let band = Rect::new(1300, 250, 1332, 420);
-    // Rows holding a run of grey: the icon's lines.
-    let grey = |x: u32, y: u32| {
-        let p = super::vision::rgb(&s.img, x, y);
-        (120.0..170.0).contains(&lum(p)) && sat(p) < 20
-    };
-    let rows: Vec<u32> = (band.y1..band.y2)
-        .filter(|&y| {
-            let (mut run, mut best) = (0, 0);
-            for x in band.x1..band.x2 {
-                run = if grey(x, y) { run + 1 } else { 0 };
-                best = best.max(run);
-            }
-            best >= 6
-        })
-        .collect();
-    // Clusters of nearby rows; the icon is one of 4+ rows, under 40 px
-    // tall, on its dark chip (grey rocks or troops on the sand are not).
-    let mut clusters: Vec<(u32, u32, usize)> = Vec::new();
-    for y in rows {
-        match clusters.last_mut() {
-            Some(c) if y - c.1 <= 8 => {
-                c.1 = y;
-                c.2 += 1;
-            }
-            _ => clusters.push((y, y, 1)),
-        }
-    }
-    clusters.into_iter().find_map(|(y1, y2, n)| {
-        let chip = Rect::new(band.x1, y1.saturating_sub(6), band.x2, y2 + 6);
-        (n >= 4 && y2 - y1 <= 40 && fraction(&s.img, chip, |p| lum(p) < 110.0) > 0.4)
-            .then_some((1315, (y1 + y2) / 2))
-    })
+    template("march-toggle")
+        .find(&s.img)
+        .map(|m| (m.rect.cx(), m.rect.cy()))
 }
 
 /// One row of the march panel.
@@ -1128,10 +1220,10 @@ fn close_march_panel(sess: &mut Session) -> Result<bool> {
 }
 
 fn march_rows(s: &Shot) -> Vec<MarchRow> {
-    let (_, total) = parse_slots(s).unwrap_or((0, 0));
     let reader = Reader::builtin();
     let mut rows = Vec::new();
-    for i in 0..total.min(5) {
+    // Up to five rows show without scrolling, whatever the counter says.
+    for i in 0..5 {
         let y = MARCH_ROW0_Y + i * MARCH_ROW_PITCH;
         let xy = parse_xy(&reader.text(&s.img, Rect::new(592, y + 32, 696, y + 50), Ink::Dark));
         // White on the green bar while gathering; dark on the row while marching.
@@ -1149,9 +1241,9 @@ fn march_rows(s: &Shot) -> Vec<MarchRow> {
             p[1] as i32 > p[0] as i32 + 30 && p[1] as i32 > p[2] as i32 + 40
         });
         let blue = fraction(&s.img, tint, |p| p[2] as i32 > p[0] as i32 + 40);
-        let recallable = fraction(&s.img, Rect::new(498, y - 22, 544, y + 22), |p| {
-            p[0] > 190 && p[2] < 90 && p[0] - p[2] > 120
-        }) > 0.12;
+        let recallable = template("recall")
+            .find_in(&s.img, Some(Rect::new(470, y - 40, 580, y + 40)))
+            .is_some();
         // Green while working a node; blue while moving — out (still
         // recallable) or home (the recall button gone).
         let state = if green > 0.5 {
@@ -1190,13 +1282,18 @@ fn marches(sess: &mut Session, _: &Line) -> Result<Outcome> {
             "note": "No march is out: the march list (and its toggle on the right edge) is only shown while one is.",
         })));
     };
-    let (used, total) = parse_slots(&s).unwrap_or((0, 0));
     let rows: Vec<Value> = march_rows(&s).iter().map(MarchRow::json).collect();
+    // The counter when it reads; otherwise the rows are the marches out, and
+    // the total is unknown.
+    let (used, total) = match parse_slots(&s) {
+        Some((u, t)) => (u, Some(t)),
+        None => (rows.len() as u32, None),
+    };
     let image = half(&s.img);
     let closed = close_march_panel(sess)?;
     Ok(Outcome {
         data: json!({
-            "used": used, "total": total, "free": total.saturating_sub(used),
+            "used": used, "total": total, "free": total.map(|t| t.saturating_sub(used)),
             "marches": rows,
             "panel_closed": closed,
             "note": MARCH_NOTE,
@@ -1328,11 +1425,9 @@ fn parse_timer(s: &str) -> Option<String> {
 }
 
 /// A full-screen dialog with the back arrow at the top left (the item bag,
-/// the quest dialog): a near-black chip with a grey chevron (144,144,144).
+/// the quest dialog, the march composition screen), as a template.
 fn back_arrow(s: &Shot) -> bool {
-    let chip = Rect::new(4, 14, 42, 56);
-    fraction(&s.img, chip, |p| lum(p) < 60.0) > 0.45
-        && fraction(&s.img, chip, |p| lum(p) > 110.0 && sat(p) < 20) > 0.04
+    template("back-arrow").find(&s.img).is_some()
 }
 
 fn inventory(sess: &mut Session, line: &Line) -> Result<Outcome> {
@@ -1579,6 +1674,40 @@ mod tests {
                 img,
                 png: String::new(),
             };
+            if std::env::var("COD_UI").is_ok() {
+                println!(
+                    "U {} {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    ui_status(&s)
+                );
+                continue;
+            }
+            if std::env::var("COD_TEMPLATES").is_ok() {
+                let t0 = std::time::Instant::now();
+                let mut out = Vec::new();
+                for name in [
+                    "recall",
+                    "march-toggle",
+                    "back-arrow",
+                    "label-gather",
+                    "label-create-march",
+                    "label-march",
+                ] {
+                    let t = template(name);
+                    let best = t.best(&s.img, None).map(|b| b.1).unwrap_or(-1.0);
+                    let hit = t.find(&s.img).map(|m| {
+                        format!("@{},{}/2nd {:.2}", m.rect.cx(), m.rect.cy(), m.runner_up)
+                    });
+                    out.push(format!("{name}={best:.2}{}", hit.unwrap_or_default()));
+                }
+                println!(
+                    "T {} | {} ({} ms)",
+                    path.file_name().unwrap().to_string_lossy(),
+                    out.join(" "),
+                    t0.elapsed().as_millis()
+                );
+                continue;
+            }
             let p = panel(&s).map(|p| {
                 format!(
                     "{} X:{} Y:{} {:?}",

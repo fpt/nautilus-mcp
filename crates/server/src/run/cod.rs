@@ -993,17 +993,18 @@ fn rally(sess: &mut Session, line: &Line) -> Result<Outcome> {
                 .collect();
             match open[..] {
                 [i] => i,
-                [] if rows.iter().any(|r| r.joined) => {
+                [] if rows.iter().all(|r| r.joined) => {
                     back_to_map(sess)?;
                     return Ok(Outcome {
                         data: json!({ "joined": false, "already_joined": true, "rallies": listed,
-                            "note": "This account already has a march in the rally; nothing was sent." }),
+                            "note": "This account already has a march in every rally listed; nothing was sent." }),
                         images: vec![list],
                     });
                 }
                 [] => {
                     return refuse(sess, format!(
-                        "no rally here can be joined by this command (it joins only rallies on a known monster): {}",
+                        "no rally here can be joined by this command — each is already joined, full, or not on a \
+                         known monster (it joins only rallies on one): {}",
                         Value::from(listed.clone())
                     ));
                 }

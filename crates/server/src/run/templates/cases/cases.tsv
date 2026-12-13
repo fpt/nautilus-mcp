@@ -8,7 +8,6 @@ toggle-none.png	march-toggle	no
 toggle-sand.png	march-toggle	no
 back-daily.png	back-arrow	yes
 back-compose.png	back-arrow	yes
-back-map.png	back-arrow	no
 gather-panel.png	label-gather	yes
 empty-panel.png	label-gather	no
 select-card.png	label-create-march	yes
@@ -34,3 +33,7 @@ corner-city.png	btn-to-map	yes
 corner-map.png	btn-to-map	no
 corner-map-2.png	btn-to-map	no
 corner-daily.png	btn-to-map	no
+back-inventory.png	back-arrow	yes
+back-none-marches.png	back-arrow	no
+back-none-select.png	back-arrow	no
+back-none-march-panel.png	back-arrow	no

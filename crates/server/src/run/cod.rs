@@ -32,6 +32,9 @@ pub const COMMANDS: &[Command] = &[
         details: "One screenshot, read by the same detectors the commands use. `screen` is one of map, \
             city, march_panel, march_compose, march_select, alliance_gatherers, promotion, dialog, unknown. \
             On the map: the camera's exact x/y, and `tile_panel` (kind and X/Y) when one is open. \
+            In the city: `selected`, the building tapped (its name, or \"unknown\" for one not \
+            learned) with the position of its info button, or null. A dialog is named when its \
+            title is known: `dialog` (quest, items), `tab` and `title` as drawn. \
             `march_list` is open, closed, or none (no march out — the list is not shown at all). \
             Nothing is tapped. The screenshot is returned too when the screen is not recognised.",
         run: state,
@@ -149,7 +152,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "Back to the plain map: close panels, dialogs and promotions — never with BACK.",
         details: "Repeatedly looks at the screen and closes what it recognises: a tile panel \
             (tap away from it), the march panel, a dialog with a back arrow at the top left, a \
-            promotion with an X at the top right. Stops when the coordinate readout is visible \
+            promotion with an X at the top right, the city view (its map button). Stops when the coordinate readout is visible \
             and no panel is open, or fails with a screenshot of what it could not close. Never \
             sends the BACK key, which in this game asks to quit.",
         run: close,
@@ -711,7 +714,15 @@ pub fn ui_status(s: &Shot) -> Value {
     } else if create_march_button(s).is_some() {
         json!({ "screen": "march_select" })
     } else if back_arrow(s) {
-        json!({ "screen": "dialog", "close_with": "cod.close" })
+        let mut v = json!({ "screen": "dialog", "dialog": null, "close_with": "cod.close" });
+        if let Some((dialog, tab, title)) = dialog_name(s) {
+            v["dialog"] = json!(dialog);
+            v["title"] = json!(title);
+            if let Some(tab) = tab {
+                v["tab"] = json!(tab);
+            }
+        }
+        v
     } else if template("btn-to-city").find(&s.img).is_some() || readout(s).is_some() {
         let mut v = json!({ "screen": "map" });
         if let Some((x, y)) = readout(s) {
@@ -723,7 +734,7 @@ pub fn ui_status(s: &Shot) -> Value {
             .unwrap_or(Value::Null);
         v
     } else if template("btn-to-map").find(&s.img).is_some() {
-        json!({ "screen": "city" })
+        json!({ "screen": "city", "selected": selected_building(s) })
     } else {
         json!({ "screen": "unknown" })
     };
@@ -735,6 +746,77 @@ pub fn ui_status(s: &Shot) -> Value {
         _ => "unknown",
     });
     ui
+}
+
+/// Dialogs named by their title (the white text after the back arrow):
+/// template, dialog, tab, the title as drawn. The item bag's title is the
+/// name of the tab showing.
+const DIALOGS: &[(&str, &str, Option<&str>, &str)] = &[
+    ("title-quest", "quest", Some("quests"), "クエスト"),
+    (
+        "title-titans-legacy",
+        "quest",
+        Some("challenges"),
+        "タイタンの遺産",
+    ),
+    ("title-items-artifacts", "items", Some("artifacts"), "宝具"),
+    ("title-items-resources", "items", Some("resources"), "資源"),
+    ("title-items-speedups", "items", Some("speedups"), "加速"),
+    ("title-items-buffs", "items", Some("buffs"), "バフ"),
+    ("title-items-other", "items", Some("other"), "その他"),
+    ("title-items-pets", "items", Some("pet_bag"), "ペットバッグ"),
+];
+
+fn dialog_name(s: &Shot) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+    DIALOGS
+        .iter()
+        .filter_map(|(t, d, tab, title)| {
+            Some((template(t).find(&s.img)?.score, (*d, *tab, *title)))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, v)| v)
+}
+
+/// City buildings, by the name the game draws over a selected one.
+const BUILDINGS: &[(&str, &str)] = &[
+    ("bld-hall-of-order", "hall_of_order"),
+    ("bld-infantry-barracks", "infantry_barracks"),
+    ("bld-cavalry-barracks", "cavalry_barracks"),
+    ("bld-monastery", "monastery"),
+    ("bld-siege-workshop", "siege_workshop"),
+    ("bld-alliance-center", "alliance_center"),
+    ("bld-market", "market"),
+    ("bld-hospital", "hospital"),
+];
+
+/// The building selected in the city, if one is: tapping one rings it with
+/// buttons, the info button (a blue scroll) always first on the left, and
+/// its name above, between the buttons. The ring is looked for at a few
+/// sizes, because it pops in with a bounce and the city's zoom is the
+/// player's; the name is drawn at one size, and is looked for at that size
+/// only — text does not survive a 3% misfit. A ring whose name is not
+/// learned, or caught mid-bounce, is `{"building": "unknown"}`: something is
+/// selected, and it is not guessed.
+fn selected_building(s: &Shot) -> Value {
+    let Some(ring) = template("ring-info").find(&s.img) else {
+        return Value::Null;
+    };
+    let r = ring.rect;
+    let (cx, cy) = ((r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2);
+    // The name sits right of the info button, its top 33-35 px above the
+    // button's centre on every ring measured; a narrow band keeps this fast.
+    let area = Rect::new(
+        r.x1,
+        cy.saturating_sub(44),
+        (r.x2 + 360).min(super::REF_W),
+        cy.saturating_sub(4),
+    );
+    let name = BUILDINGS
+        .iter()
+        .filter_map(|(t, n)| Some((template(t).find_in(&s.img, Some(area))?.score, *n)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, n)| n);
+    json!({ "building": name.unwrap_or("unknown"), "info_at": norm(cx, cy) })
 }
 
 fn goto(sess: &mut Session, line: &Line) -> Result<Outcome> {
@@ -1616,6 +1698,11 @@ fn close(sess: &mut Session, _: &Line) -> Result<Outcome> {
         } else if let Some((x, y)) = promo_close(&s) {
             sess.tap(x, y, "promotion's X")?;
             closed.push("promotion (X)");
+        } else if let Some(m) = template("btn-to-map").find(&s.img) {
+            // The city: its lower-left button goes out to the map.
+            sess.tap(m.rect.cx(), m.rect.cy(), "the map button (lower left)")?;
+            closed.push("city view");
+            sess.sleep(1.5);
         } else {
             return Err(sess.fail(
                 "the map is covered by something cod.close does not recognise; look at the \
@@ -1675,24 +1762,33 @@ mod tests {
                 png: String::new(),
             };
             if std::env::var("COD_UI").is_ok() {
+                let t0 = std::time::Instant::now();
+                let ui = ui_status(&s);
                 println!(
-                    "U {} {}",
+                    "U {} {} ({} ms)",
                     path.file_name().unwrap().to_string_lossy(),
-                    ui_status(&s)
+                    ui,
+                    t0.elapsed().as_millis()
                 );
                 continue;
             }
             if std::env::var("COD_TEMPLATES").is_ok() {
                 let t0 = std::time::Instant::now();
                 let mut out = Vec::new();
-                for name in [
-                    "recall",
-                    "march-toggle",
-                    "back-arrow",
-                    "label-gather",
-                    "label-create-march",
-                    "label-march",
-                ] {
+                let names = std::env::var("COD_TEMPLATES").unwrap_or_default();
+                let names: Vec<&str> = if names.len() > 1 {
+                    names.split(',').collect()
+                } else {
+                    vec![
+                        "recall",
+                        "march-toggle",
+                        "back-arrow",
+                        "label-gather",
+                        "label-create-march",
+                        "label-march",
+                    ]
+                };
+                for name in names {
                     let t = template(name);
                     let best = t.best(&s.img, None).map(|b| b.1).unwrap_or(-1.0);
                     let hit = t.find(&s.img).map(|m| {

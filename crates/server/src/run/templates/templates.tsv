@@ -1,4 +1,4 @@
-# name	file	area x1,y1,x2,y2 (reference px)	min score
+# name	file	area x1,y1,x2,y2 (reference px)	min score	[scales]
 recall	recall.png	470,60,580,740	0.8
 march-toggle	march-toggle.png	1280,240,1336,440	0.8
 back-arrow	back-arrow.png	0,4,52,66	0.8
@@ -9,3 +9,20 @@ label-join	label-join.png	100,330,700,430	0.94
 title-march-panel	title-march-panel.png	440,0,760,80	0.94
 btn-to-city	btn-to-city.png	0,620,140,752	0.8
 btn-to-map	btn-to-map.png	0,620,140,752	0.8
+ring-info	ring-info.png	0,60,1250,700	0.8	0.85,0.92,1,1.08,1.16
+bld-hall-of-order	bld-hall-of-order.png	0,60,1336,700	0.94
+bld-infantry-barracks	bld-infantry-barracks.png	0,60,1336,700	0.94
+bld-cavalry-barracks	bld-cavalry-barracks.png	0,60,1336,700	0.94
+bld-monastery	bld-monastery.png	0,60,1336,700	0.94
+bld-siege-workshop	bld-siege-workshop.png	0,60,1336,700	0.94
+bld-alliance-center	bld-alliance-center.png	0,60,1336,700	0.94
+bld-market	bld-market.png	0,60,1336,700	0.94
+bld-hospital	bld-hospital.png	0,60,1336,700	0.94
+title-quest	title-quest.png	60,8,340,56	0.94
+title-titans-legacy	title-titans-legacy.png	60,8,340,56	0.94
+title-items-artifacts	title-items-artifacts.png	60,8,340,56	0.94
+title-items-resources	title-items-resources.png	60,8,340,56	0.94
+title-items-speedups	title-items-speedups.png	60,8,340,56	0.94
+title-items-buffs	title-items-buffs.png	60,8,340,56	0.94
+title-items-other	title-items-other.png	60,8,340,56	0.94
+title-items-pets	title-items-pets.png	60,8,340,56	0.94

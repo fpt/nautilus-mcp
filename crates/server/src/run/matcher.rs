@@ -77,8 +77,8 @@ impl Plane {
                 for dy in 0..f {
                     for dx in 0..f {
                         let p = self.px[((y * f + dy) * self.w + x * f + dx) as usize];
-                        for c in 0..3 {
-                            s[c] += p[c];
+                        for (acc, v) in s.iter_mut().zip(p) {
+                            *acc += v;
                         }
                     }
                 }
@@ -125,8 +125,8 @@ impl Pattern {
         let count = (pts.len() * 3) as f32;
         let mean = pts.iter().map(|p| p.2[0] + p.2[1] + p.2[2]).sum::<f32>() / count;
         for p in pts.iter_mut() {
-            for c in 0..3 {
-                p.2[c] -= mean;
+            for v in p.2.iter_mut() {
+                *v -= mean;
             }
         }
         let norm = pts
@@ -145,9 +145,9 @@ impl Pattern {
         let (mut st, mut s, mut ss) = (0.0f64, 0.0f64, 0.0f64);
         for &(dx, dy, t) in &self.pts {
             let p = plane.px[((y + dy) * plane.w + x + dx) as usize];
-            for c in 0..3 {
-                let v = p[c] as f64;
-                st += t[c] as f64 * v;
+            for (pc, tc) in p.into_iter().zip(t) {
+                let v = pc as f64;
+                st += tc as f64 * v;
                 s += v;
                 ss += v * v;
             }

@@ -371,6 +371,20 @@ impl Template {
         self.find_in(img, None)
     }
 
+    /// Every place in `area` reaching the template's score, best first —
+    /// for a list that may hold the same thing on several rows. No margin
+    /// over a runner-up: the others are expected to look alike.
+    pub fn find_all(&self, img: &RawImage, area: Option<Rect>) -> Vec<Match> {
+        self.places(img, area.unwrap_or(self.area), self.min_score, 16)
+            .into_iter()
+            .map(|(rect, score)| Match {
+                rect,
+                score,
+                runner_up: -1.0,
+            })
+            .collect()
+    }
+
     /// The best score anywhere in an area, for diagnosis.
     #[cfg(test)]
     pub fn best(&self, img: &RawImage, area: Option<Rect>) -> Option<(Rect, f32)> {
@@ -423,6 +437,11 @@ const FILES: &[(&str, &[u8])] = templates![
     "title-items-buffs.png",
     "title-items-other.png",
     "title-items-pets.png",
+    "title-alliance.png",
+    "title-war.png",
+    "rally-join.png",
+    "rally-joined.png",
+    "rally-target-dark-fortress.png",
 ];
 
 fn load() -> (HashMap<String, Template>, Vec<String>) {
@@ -536,6 +555,13 @@ mod tests {
         "title-bag-resources.png",
         "title-bag-speedups.png",
         "title-bag-pets.png",
+        "rally-plus.png",
+        "rally-no-plus.png",
+        "rally-flag.png",
+        "rally-no-flag.png",
+        "rally-target.png",
+        "title-alliance.png",
+        "title-war.png",
         "gather-panel.png",
         "empty-panel.png",
         "select-card.png",

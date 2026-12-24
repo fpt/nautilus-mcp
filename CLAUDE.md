@@ -106,6 +106,11 @@ Two defences, because auditing every `print` in every dependency does not scale:
 Diagnostics go to stderr. `--help` prints before the swap; `--list-tools` writes
 through the transport handle, because that output really is stdout.
 
+**stderr may be gone before we are.** mcp-go closes it on every shutdown and only
+then waits for the process, and `eprintln!` panics when it cannot write: exit
+code 101. So the hub logs through `log::log`, which ignores the failure, and
+`tests/closed_stderr.rs` holds it to that. `eprintln!` is for the subcommands.
+
 ### A tool that is present is a tool that works
 
 `MCPServer.init(optionalTools:)` takes `[MCPTool?]` and drops the absent ones. A
@@ -253,6 +258,7 @@ project's own commands through it.
 |---|---|
 | `main.rs` | `serve` (the default) and the event loop; picks the core |
 | `cli.rs` | `add`, `wrap`, `rm`, `ls`, `tools`, `call`, `auth`, `logout` |
+| `log.rs` | the one way to log while serving; never `eprintln!` — see **stdout is the transport** |
 | `mcp.rs` | the protocol: negotiation, the error split, `tools/list_changed` |
 | `frames.rs`, `tools.rs` | the in-process core: Android, frames, crop/diff |
 | `proxy/hub.rs` | everything `tools/list` shows and `tools/call` reaches; the built-ins |

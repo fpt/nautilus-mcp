@@ -15,6 +15,7 @@
 
 mod cli;
 mod frames;
+mod log;
 mod mcp;
 mod proxy;
 mod run;
@@ -28,6 +29,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use log::log;
 use mcp::{Server, Tool};
 use proxy::auth::Store;
 use proxy::config;
@@ -75,10 +77,6 @@ Serve options:
 
 Environment:
   ADB                          the adb binary";
-
-fn log(text: &str) {
-    eprintln!("nautilus-mcp: {text}");
-}
 
 /// **stdout is the transport.** Take a private duplicate of fd 1 for the
 /// protocol, then point fd 1 at stderr, so a stray `println!` anywhere lands

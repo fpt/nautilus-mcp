@@ -21,6 +21,7 @@ use super::auth::{Bearer, Store};
 use super::config::{expand_env, resolve_transport, Server, TOOL_SEPARATOR};
 use super::conn::{ConnError, Connection, Events, SharedTail, StdioConn, StdioSpec, Tail};
 use super::http::{self, RemoteSpec};
+use crate::log::log;
 
 /// What we ask upstreams for. They may answer with an older revision; every
 /// method used here exists in all of them.
@@ -563,9 +564,9 @@ fn compile_validators(tools: &[Value]) -> HashMap<String, jsonschema::Validator>
             Ok(v) => {
                 out.insert(name.to_string(), v);
             }
-            Err(e) => eprintln!(
-                "nautilus-mcp: input schema of {name} does not compile, not validating: {e}"
-            ),
+            Err(e) => log(&format!(
+                "input schema of {name} does not compile, not validating: {e}"
+            )),
         }
     }
     out

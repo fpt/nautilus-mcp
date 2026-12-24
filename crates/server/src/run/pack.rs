@@ -28,6 +28,7 @@ use nautilus_core::RawImage;
 
 use super::matcher::Template;
 use super::vision::{self, Reader, Rect};
+use crate::log::log;
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/packs.rs"));
@@ -514,11 +515,11 @@ fn builtins() -> &'static Vec<Pack> {
             match Pack::load(embedded_source(name).unwrap()) {
                 Ok(p) => {
                     for problem in &p.problems {
-                        eprintln!("nautilus-mcp: content pack {name}: {problem}");
+                        log(&format!("content pack {name}: {problem}"));
                     }
                     out.push(p);
                 }
-                Err(e) => eprintln!("nautilus-mcp: content pack {name}: {e}"),
+                Err(e) => log(&format!("content pack {name}: {e}")),
             }
         }
         out

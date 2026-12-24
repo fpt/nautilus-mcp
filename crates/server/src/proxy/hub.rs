@@ -22,6 +22,7 @@ use super::config::{self, Config, Server, Wrapper, RESERVED_PREFIX, TOOL_SEPARAT
 use super::search;
 use super::upstream::{error_result, tool_name, Dialer, Options, Upstream};
 use super::wrapper;
+use crate::log::log;
 use crate::mcp::{Args, Tool, ToolOutput};
 
 pub const STATUS: &str = "nautilus_status";
@@ -125,10 +126,6 @@ fn stamp(path: &std::path::Path) -> Option<(u64, SystemTime)> {
     std::fs::metadata(path)
         .ok()
         .map(|m| (m.len(), m.modified().unwrap_or(UNIX_EPOCH)))
-}
-
-fn log(text: &str) {
-    eprintln!("nautilus-mcp: {text}");
 }
 
 impl Hub {
